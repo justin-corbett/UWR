@@ -15,7 +15,7 @@ if (window.ScrollTrigger) ScrollTrigger.clearScrollMemory("manual");
 // -----------------------------------------
 // Bumped on every change, so the console shows which version of this file a page is running.
 // Two digits (09, 10 … 99), then 100 onwards.
-const BUILD = '357';
+const BUILD = '369';
 
 // -----------------------------------------
 // Form test mode: SET TO false BEFORE GO-LIVE
@@ -92,13 +92,10 @@ const PRELOADER_KEY = "uwr-preloaded";
 const PRELOADER_MIN = 2.24;  // s it shows at least: the icon draw, the wordmark opening, then a short beat
 const PRELOADER_MAX = 6;    // s at most waiting on the page's load event
 let releasePreload = null;
-// How the preloader clears: "panels" lifts its two layers away at the page transition's speeds (the dark one
-// as its panels come up, then the light one as its reveal); "smoke" clears them as smoke
-const PRELOADER_EXIT = "panels";
-const PRELOADER_LAYER_GAP = 0.1;      // smoke: s the light layer trails the dark one by (the width of the light edge)
-const PRELOADER_RELEASE_AT = 0.5;     // smoke: s into it (1.1s in all) that the page's intros are let go
-const PRELOADER_LOGO_SMOKE = 1.6;      // panels: s the logo's smoke runs (its fill eases out, cleared about halfway)
-const PRELOADER_PANEL_RELEASE = 0.3;  // panels: s into the light layer's lift the intros are let go (as the page transition's reveal)
+// The preloader clears by lifting its two layers away at the page transition's speeds (the dark one as its
+// panels come up, then the light one as its reveal), while its logo clears as smoke (LOGO SMOKE)
+const PRELOADER_LOGO_SMOKE = 1.6;     // s the logo's smoke runs (its fill eases out, cleared about halfway)
+const PRELOADER_PANEL_RELEASE = 0.3;  // s into the light layer's lift the intros are let go (as the page transition's reveal)
 let logoTextRows = null;          // the wordmark's lines, measured once from the nav's SVG (initLogoText)
 let logoDrawCount = 0;          // unique ids for the logo draw masks
 const arrowHovers = new Map();  // arrow <svg> with [data-arrow-draw] paths -> destroy()
@@ -119,6 +116,7 @@ const afterIntroQueue = [];       // background work waiting for them (afterIntr
 let introScrollBound = false;
 let revealSafetyBound = false;    // initRevealSafety() binds its listeners once
 const REVEAL_STAGGER = 0.075;     // seconds between one reveal starting and the next
+const REVEAL_LINES_SPREAD = 0.35; // most seconds between a line reveal's first line and its last (long paragraphs)
 const UNDERLINE_STAGGER = 0.15;   // seconds between alt underlines drawing in after their text (releaseUnderlines)
 let underlineReleaseAt = 0;        // when the last held underline was let go
 const NAV_MOBILE_MQ = "(max-width: 991px)"; // tablet and down: the mobile menu timeline (initBasicNavigationBar)
@@ -152,11 +150,11 @@ const hoverCardParts = new WeakMap(); // [data-hover-card] -> { title, text, ico
 const canHover = window.matchMedia("(hover: hover) and (pointer: fine)");
 let modalsInitialized = false;   // delegated modal listeners added (initModals)
 let globalParallaxMM = null;    // gsap.matchMedia() for [data-parallax] on the current page
-const SMOKE_FRAMES = 56;          // frames in each smoke sprite (MODAL SMOKE); up here because initModals runs before that section
-let smokeCount = 0;  // smoke sprites ready so far (MODAL SMOKE); up here because the preloader checks it first
-let lastSmoke = -1;
-let imageSmokeCount = 0; // the image swaps' set (SMOKE_IMAGE_FROM), counted apart from the overlays'
-let lastImageSmoke = -1;
+let logoSmokeReady = false; // the preloader logo's smoke sprite is drawn (LOGO SMOKE)
+let modalFades = false;     // the modal fade style is in (initModals; not with reduced motion)
+const MODAL_CARD_DELAY = 0.2; // s the card waits before fading up, while the overlay fades in (MODAL_FADE_CSS)
+const MODAL_CLOSE_MS = 450;   // the overlay's fade out: 0.15s delay + 0.3s (MODAL_FADE_CSS)
+const IMAGE_FADE_MS = 800;    // the image crossfade: the new one fades in over 0.4s, the old fades out after (head code)
 
 const hasLenis = typeof window.Lenis !== "undefined";
 const hasScrollTrigger = typeof window.ScrollTrigger !== "undefined";
@@ -462,12 +460,10 @@ initHoverCards();             // delegated, runs once
 // The first page of a visit (once per browser session, or every load with ?preloader) opens behind
 // [data-preloader] (Global / Preloader, in the global elements): the start page's transition colours, the
 // dark one in front, with the logo icon in the middle, drawing in like the nav's, then the wordmark opening
-// beside it and pushing it across so the whole logo stays centred. Once the page has loaded the logo fades,
-// and the screen clears the way a modal's overlay closes, in two layers like the transition's two panels:
-// clear space rises through the dark front layer as smoke, then the same smoke a moment later through the
-// light one behind it, a thin light edge under the dark (MODAL
-// SMOKE, [data-preloader-status="leaving"]). The page's first-load intros (nav, hero, reveals) are let
-// go partway through, so their first movement lands as it clears. Without the smoke (not drawn yet, or reduced motion forced with ?preloader) it fades instead.
+// beside it and pushing it across so the whole logo stays centred. Once the page has loaded the logo clears
+// as smoke (LOGO SMOKE) and the two layers lift away like the page transition's two panels. The page's
+// first-load intros (nav, hero, reveals) are let go partway through, so their first movement lands as it
+// clears. With reduced motion forced (?preloader) it fades instead.
 // After that every page change is the normal transition. Styled in the Designer: .preloader, the light
 // layer (+ is__olive / is__stone), .preloader__front ([data-preloader="front"], the dark layer, + the same
 // combos), .preloader__logo, .preloader__icon ([data-logo-draw]), and .preloader__text-wrap
@@ -501,6 +497,7 @@ function initPreloader() {
     return;
   }
   preloadGate = new Promise(resolve => (releasePreload = resolve));
+  setTimeout(buildLogoSmoke, 0); // after the script has run: LOGO SMOKE's settings are declared further down
   // Nothing scrolls underneath while it's up
   const block = e => { e.preventDefault(); e.stopPropagation(); };
   el.addEventListener("wheel", block, { passive: false });
@@ -543,79 +540,30 @@ function playPreloader() {
     new Promise(resolve => window.addEventListener("load", resolve, { once: true })),
     new Promise(resolve => setTimeout(resolve, PRELOADER_MAX * 1000)),
   ]);
-  // The smoke sprites are drawn in the background (buildSmokeVariants): give them a moment if they're late
-  const smokeReady = new Promise(resolve => {
+  // The logo leaves as smoke, drawn in the background (buildLogoSmoke): wait a moment for it if it's late,
+  // warm it early
+  const logo = el.querySelector(".preloader__logo");
+  const logoSmoke = new Promise(resolve => {
     const start = performance.now();
-    const check = () => (smokeCount > 0 || rmMQ.matches || performance.now() - start > 1500 ? resolve() : setTimeout(check, 100));
+    const check = () => (logoSmokeReady || rmMQ.matches || performance.now() - start > PRELOADER_MIN * 1000 + 1500 ? resolve() : setTimeout(check, 50));
     check();
   });
-  const layers = [el.querySelector('[data-preloader="front"]'), el].filter(Boolean);
-  if (PRELOADER_EXIT === "panels") {
-    // The logo leaves as smoke (the image swaps' set): wait a moment for it if it's late, warm it early
-    const logo = el.querySelector(".preloader__logo");
-    const logoSmokeReady = new Promise(resolve => {
-      const start = performance.now();
-      const check = () => (imageSmokeCount > 0 || rmMQ.matches || performance.now() - start > PRELOADER_MIN * 1000 + 1500 ? resolve() : setTimeout(check, 50));
-      check();
-    });
-    logoSmokeReady.then(() => warmLogoSmoke(el, logo));
-    Promise.all([shown, loaded]).then(() => logoSmokeReady).then(() => primeLogoSmoke(logo)).then(() => leavePreloader(el));
-    return;
-  }
-  smokeReady.then(() => warmSmoke(el, layers)); // while the logo is still playing
-  Promise.all([shown, loaded]).then(() => smokeReady).then(() => primeSmoke(layers)).then(() => leavePreloader(el));
+  logoSmoke.then(() => warmLogoSmoke(el, logo));
+  Promise.all([shown, loaded]).then(() => logoSmoke).then(() => primeLogoSmoke(logo)).then(() => leavePreloader(el));
 }
 
 // Chrome skips painting a masked element until its mask image has loaded, so the frame a fresh mask went
-// on showed the page straight through the preloader. So the smoke is picked early, while the logo plays,
-// and put on a 1px stand-in tucked behind the dark layer (its own [data-preloader-status="ready"] mask):
-// by the time the layers take the same mask it has loaded. Both layers share the one smoke, so the light
-// one's clear space never runs ahead of the dark one's (which would show the page through gaps in the
-// dark): it trails just behind, a thin light edge under it.
+// on showed the logo vanish. So the mask is put on a 1px stand-in tucked behind the dark layer while the
+// logo plays ([data-preloader-logo="ready"]), and by the time the logo takes it, it has loaded. The logo
+// then goes to the smoke's first, solid frame a couple of frames before "leaving" plays it.
 let smokeWarmer = null;
-function warmSmoke(el, layers) {
-  if (!(smokeCount > 0) || rmMQ.matches || smokeWarmer) return;
-  pickSmoke(layers[0]);
-  const smoke = layers[0].style.getPropertyValue("--smoke");
-  layers.forEach(layer => layer.style.setProperty("--smoke", smoke));
-  smokeWarmer = document.createElement("div");
-  smokeWarmer.setAttribute("aria-hidden", "true");
-  smokeWarmer.style.cssText = `position:absolute;left:0;top:0;width:1px;height:1px;--smoke:${smoke}`;
-  smokeWarmer.setAttribute("data-preloader-status", "ready");
-  el.prepend(smokeWarmer); // first, so the dark layer paints over it
-}
-
-// Then the layers go to the smoke's solid first frame ([data-preloader-status="ready"]) a couple of
-// frames before it starts to clear
-async function primeSmoke(layers) {
-  if (!(smokeCount > 0) || rmMQ.matches) return;
-  if (!smokeWarmer) {
-    warmSmoke(layers.at(-1), layers);
-    await new Promise(resolve => setTimeout(resolve, 150));
-  }
-  const name = layers[0].style.getPropertyValue("--smoke").match(/--smoke-\d+/)?.[0] || "--smoke-0";
-  const url = getComputedStyle(document.documentElement).getPropertyValue(name).match(/url\(["']?([^"')]+)/)?.[1];
-  if (url) {
-    const img = new Image();
-    img.src = url;
-    try { await img.decode(); } catch (e) {}
-  }
-  layers.forEach(layer => layer.setAttribute("data-preloader-status", "ready"));
-  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-}
-
-// Panels exit: the logo clears as smoke, right to left, the way an image swap smokes in but inverted (the
-// smoke is the gap). Its mask is warmed on a 1px stand-in tucked behind the dark layer while the logo
-// plays (see warmSmoke), then put on at its first, solid frame ([data-preloader-logo="ready"]) a couple of
-// frames before "leaving" plays it.
 function warmLogoSmoke(el, logo) {
-  if (!logo || !(imageSmokeCount > 0) || rmMQ.matches || smokeWarmer) return;
-  pickSmoke(logo, "image");
+  if (!logo || !logoSmokeReady || rmMQ.matches || smokeWarmer) return;
   smokeWarmer = document.createElement("div");
   smokeWarmer.setAttribute("aria-hidden", "true");
-  smokeWarmer.style.cssText = `position:absolute;left:0;top:0;width:1px;height:1px;--smoke:${logo.style.getPropertyValue("--smoke")}`;
+  smokeWarmer.style.cssText = "position:absolute;left:0;top:0;width:1px;height:1px";
   smokeWarmer.setAttribute("data-preloader-logo", "ready");
-  el.prepend(smokeWarmer);
+  el.prepend(smokeWarmer); // first, so the dark layer paints over it
 }
 async function primeLogoSmoke(logo) {
   if (!logo || !smokeWarmer) return;
@@ -623,9 +571,8 @@ async function primeLogoSmoke(logo) {
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 }
 
-// The logo fades, then the screen clears as smoke in two layers, like the page transition's two panels:
-// the dark front layer first, then the light one behind it (the preloader itself) just after, on the same
-// smoke, so the light shows as a thin edge under the dark. Without the smoke it fades (the intros then start once it has).
+// The logo clears as smoke while the two layers lift away, like the page transition's two panels: the dark
+// front layer first, then the light one behind it (the preloader itself). With reduced motion it fades.
 
 function leavePreloader(el) {
   const front = el.querySelector('[data-preloader="front"]');
@@ -635,7 +582,6 @@ function leavePreloader(el) {
     if (finished) return;
     finished = true;
     el.style.display = "none";
-    layers.forEach(layer => layer.removeAttribute("data-preloader-status"));
     logo?.removeAttribute("data-preloader-logo");
     if (logo) gsap.killTweensOf(logo);
     smokeWarmer?.remove();
@@ -644,8 +590,8 @@ function leavePreloader(el) {
     // the logo) froze the page for a moment just as the hero's title started to rise
     release();
   };
-  // The page's intros are let go partway through the smoke: their own opening delays (the hero's rule at
-  // 0.5s, its title at 0.6s) then land their first movement as the last of the smoke clears, with no pause
+  // The page's intros are let go partway through the lift: their own opening delays (the hero's rule at
+  // 0.5s, its title at 0.6s) then land their first movement as the light layer clears, with no pause
   const release = () => {
     releasePreload?.();
     releasePreload = null;
@@ -663,7 +609,7 @@ function leavePreloader(el) {
   } else {
     gsap.to(logo, { opacity: 0, scale: 0.9, duration: 0.4, ease: "power2.in" });
   }
-  if (PRELOADER_EXIT === "panels" && !rmMQ.matches) {
+  if (!rmMQ.matches) {
     // The page transition's motions, as CSS animations (off the main thread, so the intros starting
     // underneath don't catch them): the dark layer goes up and off the way its panels come up (0.6s,
     // power4.in), then the light one lifts the way the reveal does (1.2s, power4.out). The light one is the
@@ -687,16 +633,7 @@ function leavePreloader(el) {
   }
   gsap.delayedCall(0.3, () => {
     resetScrollToTop();
-    if (el.getAttribute("data-preloader-status") === "ready") {
-      // Only the preloader's own smoke ends it (the front layer's animationend bubbles up to it too)
-      el.addEventListener("animationend", e => { if (e.target === el) done(); });
-      setTimeout(done, 2500); // in case the animation never reports back
-      front?.setAttribute("data-preloader-status", "leaving");
-      gsap.delayedCall(PRELOADER_RELEASE_AT, release);
-      gsap.delayedCall(front ? PRELOADER_LAYER_GAP : 0, () => el.setAttribute("data-preloader-status", "leaving"));
-    } else {
-      gsap.to(el, { opacity: 0, duration: 0.6, ease: "power2.out", onComplete: () => { done(); gsap.set(el, { clearProps: "opacity" }); } });
-    }
+    gsap.to(el, { opacity: 0, duration: 0.6, ease: "power2.out", onComplete: () => { done(); gsap.set(el, { clearProps: "opacity" }); } });
   });
 }
 
@@ -1536,10 +1473,7 @@ function initImageCycle(scope = document) {
         timeouts.add(t);
       }
 
-      // Tablet and down the new image rises bottom to top (the overlays' smoke: same frames and easing);
-      // on desktop it sweeps in from the right. If the rising set isn't drawn yet, it sweeps in as on desktop.
-      const rises = window.matchMedia(NAV_MOBILE_MQ).matches && smokeCount > 0;
-      pickSmoke(items[currentIndex], rises ? "overlay" : "image");
+      // The new image fades in over the old one (the crossfade is in the head code's [data-image-cycle-item] CSS)
       items[currentIndex].setAttribute("data-image-cycle-item", "active");
     }
 
@@ -1630,7 +1564,6 @@ function initTabCycle(scope = document) {
     function setImage(next, prev) {
       setCaption(next);
       images[next]?.classList.remove(SLIDE_WAITING); // clicked before it was let go
-      if (prev != null) pickSmoke(images[next], "image");
       images.forEach((img, i) => {
         if (i === next) img.setAttribute("data-image-cycle-item", "active");
         else if (i === prev) img.setAttribute("data-image-cycle-item", "previous");
@@ -1643,7 +1576,7 @@ function initTabCycle(scope = document) {
           if (images[prev].getAttribute("data-image-cycle-item") === "previous") {
             images[prev].setAttribute("data-image-cycle-item", "not-active");
           }
-        }, SMOKE_IMAGE_DURATION * 1000 + 300);
+        }, IMAGE_FADE_MS + 300);
         timeouts.add(t);
       }
     }
@@ -3793,7 +3726,8 @@ function setupTurnstile(scope) {
 // it is, so a quick out-and-in just turns it round (no jumps). data-flip-card-status="active" /
 // "not-active" still marks the open card (the marquee slows for it). The closed look is the Style panel's
 // (members__card__bg at opacity 0, members__card__description hidden). With a mouse the card opens on hover; on
-// touch, or with the keyboard, its [data-flip-card-toggle] button opens and closes it. Opening one card
+// touch, or with the keyboard, its [data-flip-card-toggle] button opens and closes it (on tablet and down, a
+// tap anywhere on a card outside a marquee does too). Opening one card
 // closes the others. Delegated, so cloned marquee cards work too.
 const flipTimelines = new WeakMap(); // [data-flip-card] -> its open/close timeline
 
@@ -3928,8 +3862,16 @@ function initFlipCards() {
   };
 
   // Touch tap or keyboard: the toggle button. A mouse click on it does nothing (hover already opened it).
+  // On tablet and down a tap anywhere on a card counts too (the partner cards), but not in a marquee, where
+  // a tap may be the end of a drag; there only the button opens it.
+  const wholeCardTap = (e) => {
+    if (e.type !== "click" || !window.matchMedia(NAV_MOBILE_MQ).matches) return null;
+    if (e.target.closest("a, button, input, select, textarea")) return null;
+    const card = e.target.closest("[data-flip-card]");
+    return card && !card.closest("[data-marquee-slider]") ? card.querySelector("[data-flip-card-toggle]") : null;
+  };
   const onToggle = (e) => {
-    const toggle = e.target.closest("[data-flip-card-toggle]");
+    const toggle = e.target.closest("[data-flip-card-toggle]") || wholeCardTap(e);
     if (!toggle) return;
     if (e.type === "keydown" && e.key !== "Enter" && e.key !== " ") return;
     e.preventDefault();
@@ -4598,7 +4540,7 @@ function tagRichReveals(rich) {
 // GALLERY LIGHTBOX
 // A [data-gallery] holds a Collection List of images and its own lightbox. Each item is a
 // [data-lightbox="trigger-parent"] with a [data-lightbox="trigger"] button round its image. Clicking one
-// opens the [data-lightbox="wrapper"] full screen on that image (its [data-lightbox="bg"] backdrop smokes in):
+// opens the [data-lightbox="wrapper"] full screen on that image (it fades in):
 // [data-lightbox="image"] shows it, [data-lightbox="caption"] its alt text, [data-lightbox="counter-current"]
 // / [data-lightbox="counter-total"] where it is, and [data-lightbox="thumbs"] gets one copy of its
 // [data-lightbox="thumb"] button per image (the active one has the is-active combo). [data-lightbox="prev"],
@@ -4716,15 +4658,15 @@ function showLightboxImage(index, direction = 0, instant = false) {
   });
 }
 
-// The new image smokes in on top of the old one, which stays solid underneath, the same as the homepage
-// image cycle (a random smoke each time). The copy sits exactly over the image in its figure, and once
-// the smoke has filled, the image itself takes the new picture and the copy goes. A new swap before
-// that finishes the last one straight away.
-let lightboxSwap = null; // { image, incoming, item }
+// The new image fades in on top of the old one, which stays solid underneath (a crossfade, like the homepage
+// image cycle). The copy sits exactly over the image in its figure, and once it has faded in, the image
+// itself takes the new picture and the copy goes. A new swap before that finishes the last one straight away.
+const LIGHTBOX_FADE = 0.5; // s the new image takes to fade in
+let lightboxSwap = null; // { image, incoming, item, tween }
 function swapLightboxImage(image, item) {
   finishLightboxSwap();
   if (!image) return;
-  if (reducedMotion || !smokeCount || !imageSmokeCount || !image.offsetWidth) return setLightboxImage(image, item);
+  if (reducedMotion || !image.offsetWidth) return setLightboxImage(image, item);
   image.setAttribute("alt", item.alt);
   const incoming = image.cloneNode(false);
   incoming.removeAttribute("data-lightbox");
@@ -4732,19 +4674,17 @@ function swapLightboxImage(image, item) {
   incoming.setAttribute("alt", "");
   incoming.setAttribute("aria-hidden", "true");
   Object.assign(incoming.style, {
-    position: "absolute", margin: "0", maxHeight: "none", pointerEvents: "none",
+    position: "absolute", margin: "0", maxHeight: "none", pointerEvents: "none", opacity: "0",
     left: `${image.offsetLeft}px`, top: `${image.offsetTop}px`,
     width: `${image.offsetWidth}px`, height: `${image.offsetHeight}px`,
   });
-  const swap = (lightboxSwap = { image, incoming, item });
+  const swap = (lightboxSwap = { image, incoming, item, tween: null });
   const start = () => {
     if (lightboxSwap !== swap) return;
-    pickSmoke(incoming, "image");
-    incoming.setAttribute("data-lightbox-incoming", "");
     image.after(incoming);
-    incoming.addEventListener("animationend", () => lightboxSwap === swap && finishLightboxSwap(), { once: true });
+    swap.tween = gsap.to(incoming, { opacity: 1, duration: LIGHTBOX_FADE, ease: "power1.inOut", onComplete: () => lightboxSwap === swap && finishLightboxSwap() });
   };
-  // Wait for the picture so the smoke never reveals an empty box
+  // Wait for the picture so the fade never shows an empty box
   (incoming.decode ? incoming.decode() : Promise.resolve()).then(start, start);
 }
 
@@ -4752,11 +4692,12 @@ function finishLightboxSwap() {
   const swap = lightboxSwap;
   if (!swap) return;
   lightboxSwap = null;
+  swap.tween?.kill();
   setLightboxImage(swap.image, swap.item);
   swap.incoming.remove();
 }
 
-// Everything in the lightbox but its backdrop: these fade up once the smoke has filled
+// Everything in the lightbox but its backdrop: these fade up as the backdrop fades in
 function lightboxContent(wrapper) {
   return [...wrapper.children].filter(el => el.getAttribute("data-lightbox") !== "bg");
 }
@@ -4787,26 +4728,16 @@ function openLightbox(gallery, index, trigger) {
   if (lenis && typeof lenis.stop === "function") lenis.stop();
   document.documentElement.style.overflow = "hidden";
 
-  // The backdrop rolls in as smoke (a random one), like the form's success overlay, then the image and
-  // its controls fade up, centred where they sit. Without the smoke (not drawn yet) the whole thing fades.
-  const bg = wrapper.querySelector('[data-lightbox="bg"]');
+  // The backdrop fades in, like a modal's overlay, then the image and its controls fade up, centred where
+  // they sit
   const content = lightboxContent(wrapper);
-  const smoke = !reducedMotion && smokeCount > 0 && bg;
   gsap.killTweensOf([wrapper, ...content]);
-  wrapper.removeAttribute("data-lightbox-status");
   if (reducedMotion) {
     gsap.set(wrapper, { autoAlpha: 1 });
   } else {
-    if (smoke) {
-      pickSmoke(bg);
-      void bg.offsetWidth; // restart the smoke
-      gsap.set(wrapper, { autoAlpha: 1 });
-      wrapper.setAttribute("data-lightbox-status", "open");
-    } else {
-      gsap.fromTo(wrapper, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.4, ease: "power2.out" });
-    }
+    gsap.fromTo(wrapper, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.4, ease: "power2.out" });
     gsap.fromTo(content, { opacity: 0, y: "1.5em" },
-      { opacity: 1, y: 0, duration: 0.6, delay: smoke ? 0.45 : 0.2, stagger: 0.05, ease: LIGHTBOX_EASE, clearProps: "opacity,transform" });
+      { opacity: 1, y: 0, duration: 0.6, delay: 0.2, stagger: 0.05, ease: LIGHTBOX_EASE, clearProps: "opacity,transform" });
   }
   // Focus the close button once it's on its way in
   const close = wrapper.querySelector('[data-lightbox="close"]');
@@ -4820,11 +4751,9 @@ function closeLightbox(instant = false) {
   lightbox = null;
   finishLightboxSwap();
   const { wrapper, home, next, trigger } = state;
-  const bg = wrapper.querySelector('[data-lightbox="bg"]');
   const content = lightboxContent(wrapper);
   const finish = () => {
     lightboxClosing = null;
-    wrapper.removeAttribute("data-lightbox-status");
     wrapper.style.display = "";
     wrapper.style.pointerEvents = "";
     gsap.set(wrapper, { clearProps: "opacity,visibility" });
@@ -4838,15 +4767,7 @@ function closeLightbox(instant = false) {
   if (instant || reducedMotion) finish();
   else {
     wrapper.style.pointerEvents = "none"; // the page is usable again straight away
-    let timer;
-    if (smokeCount > 0 && bg && wrapper.hasAttribute("data-lightbox-status")) {
-      // The image and controls drop away, then clear space rises through the backdrop (the overlay's close)
-      gsap.to(content, { opacity: 0, y: "1.5em", duration: 0.3, ease: "power2.in" });
-      wrapper.setAttribute("data-lightbox-status", "closing");
-      timer = gsap.delayedCall(MODAL_SMOKE_OUT_MS / 1000, finish);
-    } else {
-      timer = gsap.to(wrapper, { autoAlpha: 0, duration: 0.3, ease: "power2.in", onComplete: finish });
-    }
+    const timer = gsap.to(wrapper, { autoAlpha: 0, duration: 0.3, ease: "power2.in", onComplete: finish });
     lightboxClosing = { finish, kill: () => timer.kill() };
   }
   if (!instant && trigger?.isConnected) trigger.focus({ preventScroll: true });
@@ -5285,6 +5206,14 @@ function initCountLayouts(scope = document) {
 function initModals() {
   if (modalsInitialized) return;
   modalsInitialized = true;
+  // With reduced motion the modals just switch with the group's own quick fade (head code)
+  if (!rmMQ.matches && !document.getElementById("modal-fade-css")) {
+    const style = document.createElement("style");
+    style.id = "modal-fade-css";
+    style.textContent = modalFadeCss();
+    document.head.appendChild(style);
+    modalFades = true;
+  }
 
   document.addEventListener("click", (e) => {
     const target = e.target.closest("[data-modal-target]");
@@ -5324,116 +5253,25 @@ function initModals() {
       else if (!e.shiftKey && (outside || at === last)) { e.preventDefault(); first.focus(); }
     }
   });
-
-  // Deferred: the smoke settings below aren't declared yet while this first runs. Straight after the script
-  // while the preloader is up (its logo leaves as smoke); otherwise at an idle moment
-  if (preloadGate) setTimeout(buildSmokeVariants, 0);
-  else if ("requestIdleCallback" in window) requestIdleCallback(buildSmokeVariants, { timeout: 2000 });
-  else setTimeout(buildSmokeVariants, 200);
 }
 
-// MODAL SMOKE ... the dark overlay ([data-modal-group-status] > [data-modal-close]) rolls in as smoke
-// as a modal opens (SMOKE_FROM: "bottom" rises bottom to top, "edges" closes in from every side like
-// a vignette); the card then fades up once it has filled. The mask is a sprite of SMOKE_FRAMES frames drawn
-// once here into a canvas; the style below steps through it. It's only added once the sprite is
-// ready, so until then (or with reduced motion) the overlay just fades as before. Closing keeps the
-// last, solid frame so the overlay fades out as it always has.
-// A second set of smoke, sweeping in from the right (SMOKE_IMAGE_FROM), swaps images in the hero cycle, the
-// tab cycle and the gallery lightbox (the hero cycle uses the rising set on tablet and down): while an image is "previous" the new "active" one smokes in on top of
-// it, and the previous stays solid underneath (no crossfade).
-// There are SMOKE_VARIANTS sprites (--smoke-0, --smoke-1, ...), each from a different patch of the same
-// noise, so every swap and every modal picks a random one, never the same as the last (pickSmoke). The
-// image set is --smoke-image-0, --smoke-image-1, ... (pickSmoke(el, "image")).
-const SMOKE_VARIANTS = 5;
-const SMOKE_IMAGE_DURATION = 2.1; // seconds; the tab cycle waits for this before hiding the old image
-const SMOKE_IMAGE_FRAMES = 56;
-const SMOKE_OVERLAY_DURATION = 1.5; // seconds; the modal overlay and lightbox backdrop, a little quicker than the images (fill ~0.75s)
-const SMOKE_OVERLAY_OUT_DURATION = SMOKE_OVERLAY_DURATION - 0.15; // closing runs 0.15s quicker than opening
-const SMOKE_IMAGE_EASE = 2; // ease-out power for the sweep (2 = power2.out): the fill it gives eases like the page
-                             // transition's reveal (power4.out), fast in, then a long settle, done ~1s in
-const SMOKE_FROM = "bottom";      // the overlays: rises bottom to top
-const SMOKE_IMAGE_FROM = "right"; // the image swaps: sweeps in right to left
-const SMOKE_W = 240, SMOKE_H = 136; // one frame of the sprite (smokePixels uses the same numbers)
-const SMOKE_MASK = `var(--smoke, var(--smoke-0)) 100% 0 / ${SMOKE_FRAMES * 100}% 100% no-repeat`;
-const SMOKE_IMAGE_MASK = `var(--smoke, var(--smoke-image-0)) 100% 0 / ${SMOKE_IMAGE_FRAMES * 100}% 100% no-repeat`;
-const SMOKE_CSS = `
-[data-modal-group-status] > [data-modal-close] {
-  -webkit-mask: ${SMOKE_MASK};
-  mask: ${SMOKE_MASK};
-}
+// MODAL FADES
+// The dark overlay ([data-modal-group-status] > [data-modal-close]) fades in to its own opacity as a modal opens, and the card
+// fades up just after (MODAL_CARD_DELAY). Closing, the card fades first, then the overlay (MODAL_CLOSE_MS).
+// A function, so initModals can use it before the settings further down are declared.
+function modalFadeCss() {
+  return `
 [data-modal-group-status="active"] > [data-modal-close] {
-  animation: modal-smoke ${SMOKE_OVERLAY_DURATION}s steps(${SMOKE_FRAMES}, jump-none) both;
+  animation: modal-fade-in 0.4s ease-out both;
 }
 [data-modal-group-status="active"] [data-modal-name][data-modal-status="active"] {
-  animation: modal-card-in 0.5s cubic-bezier(0.625, 0.05, 0, 1) 0.5s both;
+  animation: modal-card-in 0.5s cubic-bezier(0.625, 0.05, 0, 1) ${MODAL_CARD_DELAY}s both;
 }
-:has(> [data-image-cycle-item="previous"]) > [data-image-cycle-item="active"] {
-  -webkit-mask: ${SMOKE_IMAGE_MASK};
-  mask: ${SMOKE_IMAGE_MASK};
-  animation: modal-smoke ${SMOKE_IMAGE_DURATION}s steps(${SMOKE_IMAGE_FRAMES}, jump-none) both;
-  transition: none;
-  opacity: 1;
-}
-:has(> [data-image-cycle-item="active"]) > [data-image-cycle-item="previous"] {
-  transition: none;
-  opacity: 1;
-}
-/* Gallery lightbox: the backdrop smokes in and out like the overlay above; a new image smokes in over the old */
-[data-lightbox="bg"] {
-  -webkit-mask: ${SMOKE_MASK};
-  mask: ${SMOKE_MASK};
-}
-[data-lightbox-status="open"] > [data-lightbox="bg"] {
-  animation: modal-smoke ${SMOKE_OVERLAY_DURATION}s steps(${SMOKE_FRAMES}, jump-none) both;
-}
-[data-lightbox-status="closing"] > [data-lightbox="bg"] {
-  -webkit-mask: ${SMOKE_MASK}, linear-gradient(#000, #000);
-  -webkit-mask-composite: xor;
-  mask: ${SMOKE_MASK}, linear-gradient(#000, #000);
-  mask-composite: exclude;
-  animation: modal-smoke-clear ${SMOKE_OVERLAY_OUT_DURATION}s steps(${SMOKE_FRAMES}, jump-none) 0.15s both;
-}
-[data-lightbox-incoming] {
-  -webkit-mask: ${SMOKE_IMAGE_MASK};
-  mask: ${SMOKE_IMAGE_MASK};
-  animation: modal-smoke ${SMOKE_IMAGE_DURATION}s steps(${SMOKE_IMAGE_FRAMES}, jump-none) both;
-}
-/* Closing: the card fades first, then clear space rises from the bottom through the overlay. Same frames
-   played forward, but the mask is inverted (the sprite XOR a solid layer), so the smoke shape is the gap */
 [data-modal-closing] > [data-modal-close] {
-  -webkit-mask: ${SMOKE_MASK}, linear-gradient(#000, #000);
-  -webkit-mask-composite: xor;
-  mask: ${SMOKE_MASK}, linear-gradient(#000, #000);
-  mask-composite: exclude;
-  animation: modal-smoke-clear ${SMOKE_OVERLAY_OUT_DURATION}s steps(${SMOKE_FRAMES}, jump-none) 0.15s both;
-}
-/* First-visit preloader: clears like the modal overlay closing, a little slower over the whole screen.
-   "ready" puts the inverted mask on at its first (solid) frame before "leaving" plays it */
-[data-preloader-status] {
-  -webkit-mask: ${SMOKE_MASK}, linear-gradient(#000, #000);
-  -webkit-mask-composite: xor;
-  mask: ${SMOKE_MASK}, linear-gradient(#000, #000);
-  mask-composite: exclude;
-  -webkit-mask-position: 0% 0, 0 0;
-  mask-position: 0% 0, 0 0;
-}
-[data-preloader-status="leaving"] {
-  animation: modal-smoke-clear 1s steps(${SMOKE_FRAMES}, jump-none) both;
-}
-/* Preloader logo (panels exit): clears right to left as the image smoke, inverted */
-[data-preloader-logo] {
-  -webkit-mask: ${SMOKE_IMAGE_MASK}, linear-gradient(#000, #000);
-  -webkit-mask-composite: xor;
-  mask: ${SMOKE_IMAGE_MASK}, linear-gradient(#000, #000);
-  mask-composite: exclude;
-  -webkit-mask-position: 0% 0, 0 0;
-  mask-position: 0% 0, 0 0;
-}
-[data-preloader-logo="leaving"] {
-  animation: modal-smoke-clear ${PRELOADER_LOGO_SMOKE}s steps(${SMOKE_IMAGE_FRAMES}, jump-none) both;
+  animation: modal-fade-out 0.3s ease-in 0.15s both;
 }
 /* Swapping one modal for another (openModal): the old card fades out, then the new group takes over with its
-   overlay already solid, so only the cards change */
+   overlay already in, so only the cards change */
 [data-modal-group-status][data-modal-swap] {
   transition: none;
 }
@@ -5447,94 +5285,85 @@ const SMOKE_CSS = `
 [data-modal-closing] [data-modal-name][data-modal-status="active"] {
   animation: modal-card-out 0.3s cubic-bezier(0.625, 0.05, 0, 1) both;
 }
-@keyframes modal-card-out {
-  from { opacity: 1; translate: 0 0; }
-  to { opacity: 0; translate: 0 1.5em; }
+/* Only one end each: the other is the overlay's own opacity (.modal__dark in the Designer, 60%) */
+@keyframes modal-fade-in {
+  from { opacity: 0; }
 }
-@keyframes modal-smoke-clear {
-  from { -webkit-mask-position: 0% 0, 0 0; mask-position: 0% 0, 0 0; }
-  to { -webkit-mask-position: 100% 0, 0 0; mask-position: 100% 0, 0 0; }
+@keyframes modal-fade-out {
+  to { opacity: 0; }
 }
 @keyframes modal-card-in {
   from { opacity: 0; translate: 0 1.5em; }
   to { opacity: 1; translate: 0 0; }
 }
-@keyframes modal-smoke {
-  from { -webkit-mask-position: 0% 0; mask-position: 0% 0; }
-  to { -webkit-mask-position: 100% 0; mask-position: 100% 0; }
+@keyframes modal-card-out {
+  from { opacity: 1; translate: 0 0; }
+  to { opacity: 0; translate: 0 1.5em; }
 }`;
-// Draws the variants one after another in a Web Worker, so the ~0.4s of maths per sprite never
-// blocks the page (it made the hero intro stutter). The page only turns each finished set of pixels
-// into an image. The style goes in with the first one.
-function buildSmokeVariants() {
-  if (rmMQ.matches || !window.Worker) return;
+}
+
+// LOGO SMOKE
+// The preloader's logo clears as smoke, right to left: the mask is the smoke inverted (the sprite XOR a
+// solid layer), so the smoke shape is the gap. The sprite, LOGO_SMOKE_FRAMES frames side by side, is drawn
+// once while the preloader is up (only then, buildLogoSmoke); the style below steps through it. Until it's
+// drawn, or with reduced motion, the logo just fades.
+const LOGO_SMOKE_FRAMES = 56;
+const LOGO_SMOKE_EASE = 2; // ease-out power for the sweep (2 = power2.out): fast in, then a long settle
+const SMOKE_W = 240, SMOKE_H = 136; // one frame of the sprite (smokePixels uses the same numbers)
+const LOGO_SMOKE_MASK = `var(--logo-smoke) 100% 0 / ${LOGO_SMOKE_FRAMES * 100}% 100% no-repeat`;
+const LOGO_SMOKE_CSS = `
+[data-preloader-logo] {
+  -webkit-mask: ${LOGO_SMOKE_MASK}, linear-gradient(#000, #000);
+  -webkit-mask-composite: xor;
+  mask: ${LOGO_SMOKE_MASK}, linear-gradient(#000, #000);
+  mask-composite: exclude;
+  -webkit-mask-position: 0% 0, 0 0;
+  mask-position: 0% 0, 0 0;
+}
+[data-preloader-logo="leaving"] {
+  animation: logo-smoke-clear ${PRELOADER_LOGO_SMOKE}s steps(${LOGO_SMOKE_FRAMES}, jump-none) both;
+}
+@keyframes logo-smoke-clear {
+  from { -webkit-mask-position: 0% 0, 0 0; mask-position: 0% 0, 0 0; }
+  to { -webkit-mask-position: 100% 0, 0 0; mask-position: 100% 0, 0 0; }
+}`;
+// Draws the sprite in a Web Worker, so the ~0.4s of maths never blocks the page. The page only turns the
+// finished pixels into an image, then puts it and the style in.
+function buildLogoSmoke() {
+  if (rmMQ.matches || !window.Worker || logoSmokeReady) return;
   const src = `${smokePixels.toString()}
 onmessage = (e) => {
-  const { seed, frames, from, ease } = e.data;
-  const data = smokePixels(seed, frames, from, ease);
+  const data = smokePixels(e.data.frames, e.data.ease);
   postMessage({ data }, [data.buffer]);
 };`;
   const url = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
   let worker;
   try { worker = new Worker(url); } catch (err) { URL.revokeObjectURL(url); return; }
-
-  // Variant 0 of each set first (the modals and the images need one), then the rest
-  const overlay = { from: SMOKE_FROM, frames: SMOKE_FRAMES, ease: SMOKE_IMAGE_EASE }; // timed like the image swaps
-  const image = { from: SMOKE_IMAGE_FROM, frames: SMOKE_IMAGE_FRAMES, ease: SMOKE_IMAGE_EASE, image: true };
-  // The preloader's logo needs an image smoke first
-  const jobs = preloadGate ? [{ seed: 0, ...image }, { seed: 0, ...overlay }] : [{ seed: 0, ...overlay }, { seed: 0, ...image }];
-  for (let seed = 1; seed < SMOKE_VARIANTS; seed++) jobs.push({ seed, ...overlay }, { seed: seed + 10, ...image });
-  let job;
-  const request = () => { job = jobs.shift(); worker.postMessage({ seed: job.seed, frames: job.frames, from: job.from, ease: job.ease }); };
   const finish = () => { worker.terminate(); URL.revokeObjectURL(url); };
   worker.onerror = finish;
-  // (each sprite restyles the whole page, so one that arrives while the hero's text is animating waits for it)
-  worker.onmessage = ({ data: { data } }) => afterIntro(() => {
-    const done = job;
+  worker.onmessage = ({ data: { data } }) => {
+    finish();
     const canvas = document.createElement("canvas");
-    canvas.width = SMOKE_W * done.frames;
+    canvas.width = SMOKE_W * LOGO_SMOKE_FRAMES;
     canvas.height = SMOKE_H;
     canvas.getContext("2d").putImageData(new ImageData(data, canvas.width, SMOKE_H), 0, 0);
     canvas.toBlob((blob) => {
       if (!blob) return;
-      const url = `url("${URL.createObjectURL(blob)}")`;
-      if (done.image) document.documentElement.style.setProperty(`--smoke-image-${imageSmokeCount++}`, url);
-      else document.documentElement.style.setProperty(`--smoke-${smokeCount++}`, url);
-      // The style goes in with the first sprite of either set (everything that uses it checks its own set's count)
-      if (!document.getElementById("smoke-css")) {
-        const style = document.createElement("style");
-        style.id = "smoke-css";
-        style.textContent = SMOKE_CSS;
-        document.head.appendChild(style);
-      }
+      document.documentElement.style.setProperty("--logo-smoke", `url("${URL.createObjectURL(blob)}")`);
+      const style = document.createElement("style");
+      style.id = "logo-smoke-css";
+      style.textContent = LOGO_SMOKE_CSS;
+      document.head.appendChild(style);
+      logoSmokeReady = true;
     });
-    if (jobs.length) request();
-    else finish();
-  });
-  request();
-}
-
-// Give el (an overlay, or with set "image" an incoming image) a random smoke, never the one used last
-function pickSmoke(el, set) {
-  const image = set === "image";
-  const count = image ? imageSmokeCount : smokeCount;
-  if (!el) return;
-  if (count < 2) {
-    if (count) el.style.setProperty("--smoke", `var(--smoke-${image ? "image-" : ""}0)`);
-    return;
-  }
-  const last = image ? lastImageSmoke : lastSmoke;
-  let i;
-  do { i = Math.floor(Math.random() * count); } while (i === last);
-  if (image) lastImageSmoke = i;
-  else lastSmoke = i;
-  el.style.setProperty("--smoke", `var(--smoke-${image ? "image-" : ""}${i})`);
+  };
+  worker.postMessage({ frames: LOGO_SMOKE_FRAMES, ease: LOGO_SMOKE_EASE });
 }
 
 // Runs inside the worker (it's sent there as text), so it must stay self-contained: no outside names.
-function smokePixels(seed, frames, from, ease) {
+// Each frame is a step of smoke sweeping in from the right, as alpha (white where it has filled).
+function smokePixels(frames, ease) {
   const W = 240, H = 136; // SMOKE_W, SMOKE_H
-  const ox = seed * 7.31, oy = seed * 3.77; // each variant reads a different patch of the noise
   // Smooth value noise, a few octaves, with domain warping for wispy edges
   const rand = (x, y) => {
     const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
@@ -5566,21 +5395,10 @@ function smokePixels(seed, frames, from, ease) {
     const drift = p * 0.8;                             // the smoke keeps churning as it spreads
     for (let y = 0; y < H; y++) {
       for (let x = 0; x < W; x++) {
-        const nx = (x / W) * 4 + ox, ny = (y / H) * 2.3 + oy;
+        const nx = (x / W) * 4, ny = (y / H) * 2.3;
         const wx = fbm(nx + 3.1 + drift, ny) - 0.5, wy = fbm(nx - 1.7, ny + 5.2 - drift) - 0.5;
-        let field;
-        if (from === "edges") {
-          const n = fbm(nx + wx * 1.6, ny + wy * 1.6);
-          const dx = (x / W - 0.5) * 2, dy = (y / H - 0.5) * 2;
-          const d = Math.sqrt(dx * dx + dy * dy) / Math.SQRT2; // 0 at the centre, 1 in the corners
-          field = 0.45 * n + 0.55 * (1 - d);                  // edges first, closing on the centre
-        } else if (from === "right") {
-          const n = fbm(nx + wx * 1.6 + drift, ny + wy * 1.6); // the plumes drift left as they spread
-          field = 0.45 * n + 0.55 * (1 - x / W);                 // right first, rolling leftward
-        } else {
-          const n = fbm(nx + wx * 1.6, ny + wy * 1.6 + drift); // the plumes rise as they spread
-          field = 0.45 * n + 0.55 * (1 - y / H);                 // bottom first, rolling upward
-        }
+        const n = fbm(nx + wx * 1.6 + drift, ny + wy * 1.6); // the plumes drift left as they spread
+        const field = 0.45 * n + 0.55 * (1 - x / W);          // right first, rolling leftward
         let a = (t - field) / soft + 0.5;
         a = a < 0 ? 0 : a > 1 ? 1 : a * a * (3 - 2 * a);
         const i = (y * width + f * W + x) * 4;
@@ -5593,13 +5411,13 @@ function smokePixels(seed, frames, from, ease) {
 }
 
 // Modal content in – a modal with an icon marked data-modal-icon="name" (the form success card) plays its
-// content in once the card has faded up (modal-card-in: 0.45s delay + 0.5s): the icon draws in as one line,
+// content in once the card has faded up (modal-card-in: MODAL_CARD_DELAY + 0.5s): the icon draws in as one line,
 // the text rises line by line out of masks, then the close button fades in. Everything is set to its start
 // pose as the modal opens, while the card is still hidden.
 // The icon is a filled shape, so it's drawn through a mask: a thick stroke along the shape's centre line
 // (its guide, in the SVG's viewBox units) draws on with DrawSVG and shows the real shape as it goes. The
 // mask comes off once it's drawn.
-const MODAL_CONTENT_AT = 0.9; // s after opening: the card is all but settled (modal-card-in: 0.5s delay + 0.5s)
+const MODAL_CONTENT_AT = MODAL_CARD_DELAY + 0.4; // s after opening: the card is all but settled (modal-card-in: MODAL_CARD_DELAY + 0.5s)
 const modalIconGuides = {
   // The success icon (viewBox 0 0 86 65): down the frame's left side, along the bottom, up the right, back
   // along the top, then round the bowl from left to right. Each band is about 7.4 wide.
@@ -5683,7 +5501,7 @@ function focusModal(modal, opener) {
 }
 
 // From a script while another modal is open (the event form's success), the open card fades out first, then
-// this one fades in over the same overlay. Without the smoke style (reduced motion) they just switch.
+// this one fades in over the same overlay. Without the fade style (reduced motion) they just switch.
 const MODAL_SWAP_MS = 300; // modal-card-out
 const clearModalSwap = () => document.querySelectorAll("[data-modal-swap]").forEach(el => el.removeAttribute("data-modal-swap"));
 function openModal(target, swapFrom = null) {
@@ -5694,7 +5512,7 @@ function openModal(target, swapFrom = null) {
   if (!modal) return;
 
   const current = byName && !swapFrom && document.querySelector('[data-modal-group-status="active"]:not([data-modal-closing])');
-  if (current && current !== group && group && smokeCount && !reducedMotion) {
+  if (current && current !== group && group && modalFades && !reducedMotion) {
     clearTimeout(modalCloseTimer);
     current.setAttribute("data-modal-swap", "out");
     modalCloseTimer = setTimeout(() => openModal(target, current), MODAL_SWAP_MS); // closing meanwhile cancels it
@@ -5702,7 +5520,7 @@ function openModal(target, swapFrom = null) {
   }
   const opener = byName && (swapFrom || current) ? modalOpener : null; // focus goes back to what opened the first one
 
-  clearTimeout(modalCloseTimer);   // reopening mid-close: drop the smoke-out and play the open again
+  clearTimeout(modalCloseTimer);   // reopening mid-close: drop the fade out and play the open again
   document.querySelectorAll("[data-modal-closing]").forEach(el => el.removeAttribute("data-modal-closing"));
   clearModalSwap();
   if (swapFrom) [swapFrom, group].forEach(el => el.setAttribute("data-modal-swap", "in"));
@@ -5713,12 +5531,11 @@ function openModal(target, swapFrom = null) {
 
   if (!byName) fillModal(modal, target);
 
-  pickSmoke(group?.querySelector(":scope > [data-modal-close]"));
   group?.setAttribute("data-modal-group-status", "active");
   // Safari doesn't focus a clicked link, so fall back to the one in the card that was clicked
   const focused = document.activeElement;
   focusModal(modal, opener || (focused !== document.body && focused) || (!byName && target.querySelector("a, button")) || document.body);
-  playModalContent(modal, swapFrom ? MODAL_CONTENT_AT - 0.5 : undefined); // no wait for the smoke
+  playModalContent(modal, swapFrom ? MODAL_CONTENT_AT - MODAL_CARD_DELAY : undefined); // the swapped-in card has no delay
   lenis?.stop();
 }
 
@@ -5798,7 +5615,12 @@ function initCookieConsent() {
     if (withPrefs) showPrefs();
     if (banner.classList.contains("is__open")) return;
     banner.classList.add("is__open");
-    gsap.fromTo(banner, { autoAlpha: 0, y: "1em" }, { autoAlpha: 1, y: 0, duration: reducedMotion ? 0 : 0.6, ease: "osmo", overwrite: true });
+    // clearProps once in: a leftover transform keeps the banner on its own layer, and the buttons'
+    // hover fade then makes the text flicker as the browser switches how it draws it
+    gsap.fromTo(banner, { autoAlpha: 0, y: "1em" }, {
+      autoAlpha: 1, y: 0, duration: reducedMotion ? 0 : 0.6, ease: "osmo", overwrite: true,
+      clearProps: "transform,translate,rotate,scale,opacity,visibility",
+    });
   };
 
   const close = () => {
@@ -5825,7 +5647,11 @@ function initCookieConsent() {
   };
 
   const run = name => {
-    if (name === "customise") showPrefs();
+    if (name === "customise") {
+      // No choice saved yet: Statistics starts on, so Save keeps it unless it's switched off
+      if (!readCookieConsent()) setSwitch(statsSwitch, true);
+      showPrefs();
+    }
     else if (name === "accept") choose(true);
     else if (name === "reject") choose(false);
     else if (name === "save") choose(statsSwitch?.getAttribute("aria-checked") === "true");
@@ -5866,10 +5692,9 @@ function initCookieConsent() {
   if (!readCookieConsent()) afterPreload(() => open());
 }
 
-// With the smoke ready the close plays out first (data-modal-closing: card fades, clear rises from the bottom,
-// MODAL_SMOKE_OUT_MS), then the group goes "not-active". The attribute stays on until the next open so
-// the card and overlay stay hidden while the group's own fade finishes. instant: skip it (page leave).
-const MODAL_SMOKE_OUT_MS = 900; // 0.15s delay + the visible clear (~0.7s of its eased 1.35s)
+// With the fade style in, the close plays out first (data-modal-closing: the card fades, then the overlay,
+// MODAL_CLOSE_MS), then the group goes "not-active". The attribute stays on until the next open so the
+// card and overlay stay hidden while the group's own fade finishes. instant: skip it (page leave).
 let modalCloseTimer;
 function closeModals(instant = false) {
   const open = document.querySelector('[data-modal-group-status="active"]');
@@ -5886,9 +5711,9 @@ function closeModals(instant = false) {
   }
   clearTimeout(modalCloseTimer);
   clearModalSwap();
-  if (open && !instant && smokeCount) {
+  if (open && !instant && modalFades) {
     open.setAttribute("data-modal-closing", "");
-    modalCloseTimer = setTimeout(finish, MODAL_SMOKE_OUT_MS);
+    modalCloseTimer = setTimeout(finish, MODAL_CLOSE_MS);
   } else {
     if (instant) document.querySelectorAll("[data-modal-closing]").forEach(el => el.removeAttribute("data-modal-closing"));
     finish();
@@ -6193,7 +6018,10 @@ function initScrollReveals(scope = document) {
       } else build();
       entry.play = () => {
         build();
-        if (split?.lines.length) gsap.to(split.lines, { yPercent: 0, duration: 1.2, stagger: 0.12, ease: "expo.out" });
+        // 0.12s between lines, but a long block (the media sections' body text) fits them all into
+        // REVEAL_LINES_SPREAD, so the last line doesn't trail in long after the first
+        const n = split?.lines.length;
+        if (n) gsap.to(split.lines, { yPercent: 0, duration: 1.2, stagger: Math.min(0.12, REVEAL_LINES_SPREAD / Math.max(1, n - 1)), ease: "expo.out" });
       };
       entry.destroy = () => {
         gone = true;
@@ -7738,16 +7566,50 @@ function initArrowButtons(scope = document) {
     const hoverTarget = btn.closest("[data-hover]") || btn;
     const onBlur = () => { if (!hoverTarget.matches(":hover")) close(); };
 
+    // Inside a card the button is already open by the time the pointer reaches it, so hovering the button
+    // itself draws the arrow out the way it points and back in from the tail (the hero arrow's draws). If
+    // the button is still opening, it waits for that to finish.
+    let cycle = null;
+    let cycleWaiting = false;
+    const drawCycle = () => {
+      cycleWaiting = false;
+      if (reducedMotion || cycle?.isActive() || tl.reversed() || !btn.matches(":hover")) return;
+      cycle = gsap.timeline()
+        .add(arrowDrawOut(stem, arms))
+        .add(arrowDrawIn(stem, arms), "-=0.1")
+        .timeScale(1.3);
+    };
+    const onBtnEnter = (e) => {
+      if (e.pointerType !== "mouse" || hoverTarget === btn) return;
+      if (tl.progress() === 1) drawCycle();
+      else cycleWaiting = true;
+    };
+    tl.eventCallback("onComplete", () => { if (cycleWaiting) drawCycle(); });
+    // Leaving the card mid-cycle: the arrow goes back to fully drawn so the close retracts it as usual
+    const stopCycle = () => {
+      cycleWaiting = false;
+      if (!cycle) return;
+      cycle.kill();
+      cycle = null;
+      gsap.set([...stem, ...arms], { drawSVG: "0% 100%" });
+    };
+    const onCardLeave = (e) => { if (e.pointerType === "mouse") stopCycle(); };
+
     hoverTarget.addEventListener("pointerenter", onEnter);
+    hoverTarget.addEventListener("pointerleave", onCardLeave);
     hoverTarget.addEventListener("pointerleave", onLeave);
+    btn.addEventListener("pointerenter", onBtnEnter);
     btn.addEventListener("focus", onFocus);
     btn.addEventListener("blur", onBlur);
 
     arrowButtons.set(btn, () => {
       hoverTarget.removeEventListener("pointerenter", onEnter);
+      hoverTarget.removeEventListener("pointerleave", onCardLeave);
       hoverTarget.removeEventListener("pointerleave", onLeave);
+      btn.removeEventListener("pointerenter", onBtnEnter);
       btn.removeEventListener("focus", onFocus);
       btn.removeEventListener("blur", onBlur);
+      cycle?.kill();
       tl.kill();
       if (btn.isConnected) gsap.set([btn, icon, ...stem, ...arms], { clearProps: "all" });
     });
@@ -7909,7 +7771,7 @@ function initCheckSectionThemeScroll() {
   const isNav = el => el.closest('[data-theme-nav], [data-transition-wrap], [data-preloader]');
 
   // The nav's fade ([data-nav-fade], a gradient from currentColor to transparent, styled in Webflow) takes the
-  // section's background colour, so the bar sits on its own section; over an image it stays transparent
+  // section's background colour, so the bar sits on its own section; over an image it's a dark tint
   const fades = document.querySelectorAll('[data-nav-fade]');
   let currentFade = null;
 
@@ -7921,7 +7783,9 @@ function initCheckSectionThemeScroll() {
     return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.6 ? 'light' : 'dark';
   }
 
-  const IMAGE = { theme: 'dark', colour: 'transparent' };
+  // Over a photo the fade is dark blue (solid at the top, clearing downwards), so the light nav stays readable
+  const IMAGE = { theme: 'dark', colour: 'var(--brand--uwr-blue-dark)' };
+  const MENU_OPEN = { theme: 'dark', colour: 'transparent' }; // the open menu has its own panel (and [data-nav-fade-off])
 
   // A decorative background layer (an svg pattern or image at least half the screen wide, under the point)
   // inside a solid section. These are usually pointer-events: none, so elementsFromPoint never returns them;
@@ -7936,6 +7800,8 @@ function initCheckSectionThemeScroll() {
   function sectionAt(x, y) {
     for (const el of document.elementsFromPoint(x, y)) {
       if (isNav(el)) continue;
+      // [data-nav-fade-off] (the home hero, which has its own image overlay): no fade over it
+      if (el.closest('[data-nav-fade-off]')) return MENU_OPEN;
       const set = el.closest('[data-theme-section]');
       if (set && !isNav(set)) {
         const bg = getComputedStyle(set).backgroundColor;
@@ -7989,7 +7855,7 @@ function initCheckSectionThemeScroll() {
       [...themeNavElements].some(el => el.getAttribute('data-nav-status') === 'active');
     const offset = navBar ? navBar.offsetHeight / 2 : 0;
     // A few pixels in from the left edge: the section's own background, not the content in its middle
-    const { theme, colour } = menuOpen ? IMAGE : sectionAt(4, offset);
+    const { theme, colour } = menuOpen ? MENU_OPEN : sectionAt(4, offset);
     if (theme !== currentTheme) {
       updateElements(themeNavElements, 'data-theme-nav', theme);
       currentTheme = theme;
