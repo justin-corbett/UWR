@@ -1,5 +1,5 @@
 // -----------------------------------------
-// OSMO PAGE TRANSITION BOILERPLATE
+// Utilies for Wildfire Resilience
 // -----------------------------------------
 
 gsap.registerPlugin(...[CustomEase, window.ScrollTrigger, window.SplitText, window.DrawSVGPlugin].filter(Boolean));
@@ -15,7 +15,7 @@ if (window.ScrollTrigger) ScrollTrigger.clearScrollMemory("manual");
 // -----------------------------------------
 // Bumped on every change, so the console shows which version of this file a page is running.
 // Two digits (09, 10 … 99), then 100 onwards.
-const BUILD = '356';
+const BUILD = '357';
 
 // -----------------------------------------
 // Form test mode: SET TO false BEFORE GO-LIVE
@@ -24,6 +24,13 @@ const BUILD = '356';
 // submission is used and no email goes out. Only on the .webflow.io address: the real domain always sends.
 // Add ?form-error to the URL to see the error message instead of the success.
 const FORM_TEST_MODE = true;
+
+// -----------------------------------------
+// Cookie consent settings (see COOKIE CONSENT). The key and version must match the site head code.
+// -----------------------------------------
+const COOKIE_CONSENT_KEY = "uwr-cookie-consent";
+const COOKIE_CONSENT_VERSION = 1; // bump to ask everyone again (e.g. a new category)
+const COOKIE_CONSENT_DAYS = 365;
 
 // -----------------------------------------
 // Console signature
@@ -416,6 +423,7 @@ initAnchorLinks();
 initBasicNavigationBar(); // nav sits outside the Barba container, so it's set up once
 initCheckSectionThemeScroll(); // nav colour follows the section under it, also set up once
 initNavScrollCollapse();       // scrolling down fades the nav out, scrolling up fades it back in
+initCookieConsent();           // cookie banner sits outside the Barba container too, so it's set up once
 initArrowButtons(document); // guarded per button
 initArrowHovers(document);   // guarded per arrow
 initScrollAway(document);   // guarded per section
@@ -5712,6 +5720,150 @@ function openModal(target, swapFrom = null) {
   focusModal(modal, opener || (focused !== document.body && focused) || (!byName && target.querySelector("a, button")) || document.body);
   playModalContent(modal, swapFrom ? MODAL_CONTENT_AT - 0.5 : undefined); // no wait for the smoke
   lenis?.stop();
+}
+
+// -----------------------------------------
+// COOKIE CONSENT
+// -----------------------------------------
+// The banner ([data-cookie-banner], in Global / Modals) shows until the visitor picks Accept all, Reject all
+// or Save. The choice is kept for COOKIE_CONSENT_DAYS, then asked again. Google Consent Mode does the rest:
+// the head code sets analytics_storage to denied (or to the saved choice) before the Google tag loads, and
+// this updates it, so GA only sets cookies once Statistics is allowed. Without consent the tag still sends
+// cookieless pings, which GA uses to model the missing visits.
+// Any element with data-cookie-action="open" (e.g. a "Cookie settings" footer link) reopens the banner with
+// the choices showing. Keep the key and version in step with the head code.
+// The key, version and expiry are with the settings at the top (COOKIE_CONSENT_*).
+
+function readCookieConsent() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(COOKIE_CONSENT_KEY));
+    if (!saved || saved.v !== COOKIE_CONSENT_VERSION) return null;
+    if (Date.now() - saved.at > COOKIE_CONSENT_DAYS * 864e5) return null;
+    return saved;
+  } catch (e) { return null; }
+}
+
+// GA's own cookies (_ga, _ga_<id>) are set on the site's top domain, so each parent domain is tried
+function clearAnalyticsCookies() {
+  const parts = location.hostname.split(".");
+  const domains = [""];
+  for (let i = 0; i < parts.length - 1; i++) domains.push("; domain=." + parts.slice(i).join("."));
+  document.cookie.split(";").map(c => c.split("=")[0].trim()).filter(name => /^_ga(_|$)|^_gid$/.test(name)).forEach(name => {
+    domains.forEach(domain => { document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/${domain}`; });
+  });
+}
+
+function applyCookieConsent(statistics) {
+  window.dataLayer = window.dataLayer || [];
+  const gtag = window.gtag || function () { window.dataLayer.push(arguments); };
+  gtag("consent", "update", { analytics_storage: statistics ? "granted" : "denied" });
+  window.dataLayer.push({ event: "cookie_consent_update", cookie_consent_statistics: statistics });
+  if (!statistics) clearAnalyticsCookies();
+}
+
+function initCookieConsent() {
+  const banner = document.querySelector("[data-cookie-banner]");
+  if (!banner || banner.dataset.cookieReady) return;
+  banner.dataset.cookieReady = "true";
+
+  const prefs = banner.querySelector("[data-cookie-prefs]");
+  const action = name => banner.querySelector(`[data-cookie-action="${name}"]`);
+  const customiseBtn = action("customise");
+  const saveBtn = action("save");
+  const statsSwitch = banner.querySelector('[data-cookie-switch="statistics"]');
+  let opener = null;
+
+  const setSwitch = (el, on) => {
+    if (!el) return;
+    el.setAttribute("aria-checked", on ? "true" : "false");
+    el.classList.toggle("is__on", on);
+    el.querySelector(".cookie__knob")?.classList.toggle("is__on", on);
+  };
+
+  const showPrefs = () => {
+    if (!prefs) return;
+    if (!prefs.dataset.accordionsReady) {
+      prefs.dataset.accordionsReady = "true";
+      initAccordions(prefs); // same dropdowns as the FAQs
+    }
+    prefs.classList.add("is__open");
+    customiseBtn?.classList.add("is__hidden");
+    customiseBtn?.setAttribute("aria-expanded", "true");
+    saveBtn?.classList.remove("is__hidden");
+  };
+
+  const open = (withPrefs = false) => {
+    const saved = readCookieConsent();
+    setSwitch(statsSwitch, !!saved?.statistics);
+    if (withPrefs) showPrefs();
+    if (banner.classList.contains("is__open")) return;
+    banner.classList.add("is__open");
+    gsap.fromTo(banner, { autoAlpha: 0, y: "1em" }, { autoAlpha: 1, y: 0, duration: reducedMotion ? 0 : 0.6, ease: "osmo", overwrite: true });
+  };
+
+  const close = () => {
+    gsap.to(banner, {
+      autoAlpha: 0, y: "1em", duration: reducedMotion ? 0 : 0.4, ease: "osmo", overwrite: true,
+      onComplete: () => {
+        banner.classList.remove("is__open");
+        prefs?.classList.remove("is__open");
+        customiseBtn?.classList.remove("is__hidden");
+        customiseBtn?.setAttribute("aria-expanded", "false");
+        saveBtn?.classList.add("is__hidden");
+      },
+    });
+    if (opener?.isConnected) opener.focus({ preventScroll: true });
+    opener = null;
+  };
+
+  const choose = statistics => {
+    try {
+      localStorage.setItem(COOKIE_CONSENT_KEY, JSON.stringify({ v: COOKIE_CONSENT_VERSION, statistics, at: Date.now() }));
+    } catch (e) {}
+    applyCookieConsent(statistics);
+    close();
+  };
+
+  const run = name => {
+    if (name === "customise") showPrefs();
+    else if (name === "accept") choose(true);
+    else if (name === "reject") choose(false);
+    else if (name === "save") choose(statsSwitch?.getAttribute("aria-checked") === "true");
+  };
+
+  // The buttons are links (href="#"): captured here so neither the browser nor Barba follows them
+  banner.addEventListener("click", e => {
+    const btn = e.target.closest("[data-cookie-action]");
+    const sw = e.target.closest("[data-cookie-switch]");
+    if (btn) {
+      e.preventDefault();
+      e.stopPropagation();
+      run(btn.getAttribute("data-cookie-action"));
+    } else if (sw && sw.getAttribute("aria-disabled") !== "true") {
+      setSwitch(sw, sw.getAttribute("aria-checked") !== "true");
+    }
+  }, true);
+  banner.addEventListener("keydown", e => {
+    if (e.key !== " " && e.key !== "Enter") return;
+    const target = e.target.closest("[data-cookie-action], [data-cookie-switch]");
+    if (!target || (e.key === "Enter" && target.matches("a"))) return; // links already click on Enter
+    e.preventDefault();
+    target.click();
+  });
+
+  // "Cookie settings" links anywhere on the page, including ones Barba swaps in later
+  document.addEventListener("click", e => {
+    const link = e.target.closest('[data-cookie-action="open"]');
+    if (!link || banner.contains(link)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    opener = link;
+    open(true);
+    // After the fade has started: a hidden (visibility: hidden) element can't take focus
+    gsap.delayedCall(0.05, () => (statsSwitch || banner.querySelector("[data-cookie-action]"))?.focus({ preventScroll: true }));
+  }, true);
+
+  if (!readCookieConsent()) afterPreload(() => open());
 }
 
 // With the smoke ready the close plays out first (data-modal-closing: card fades, clear rises from the bottom,
