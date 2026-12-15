@@ -15,7 +15,7 @@ if (window.ScrollTrigger) ScrollTrigger.clearScrollMemory("manual");
 // -----------------------------------------
 // Bumped on every change, so the console shows which version of this file a page is running.
 // Two digits (09, 10 … 99), then 100 onwards.
-const BUILD = '369';
+const BUILD = '372';
 
 // -----------------------------------------
 // Form test mode: SET TO false BEFORE GO-LIVE
@@ -6157,6 +6157,26 @@ function queueRevealsInView(delay = 0) {
 // screen instead: top left first, bottom right last (a marquee wraps cards round, so a card at the far
 // left can be one of the last in the page).
 function queueReveal(entry) {
+  // A form reveals as one group: when any of its fields (or its button) is queued, everything else in the
+  // same form still waiting comes with it, so half a form never plays and leaves the rest for a later scroll
+  const form = entry.el.closest("form");
+  const group = [entry];
+  if (form) pendingReveals.forEach(other => {
+    if (other === entry || !form.contains(other.el)) return;
+    pendingReveals.delete(other);
+    other.trigger?.kill();
+    group.push(other);
+  });
+  pendingReveals.delete(entry);
+  group.forEach(insertReveal);
+  if (!revealRunning) {
+    revealRunning = true;
+    gsap.delayedCall(0.1, revealNext);
+  }
+}
+
+function insertReveal(entry) {
+  if (revealQueue.includes(entry)) return;
   const byPosition = '[data-reveal-order="position"], [data-marquee-list]';
   const score = (el) => {
     const r = el.getBoundingClientRect();
@@ -6179,10 +6199,6 @@ function queueReveal(entry) {
     return comesBefore(entry.el, q.el);
   });
   revealQueue.splice(i === -1 ? revealQueue.length : i, 0, entry);
-  if (!revealRunning) {
-    revealRunning = true;
-    gsap.delayedCall(0.1, revealNext);
-  }
 }
 
 function revealNext() {
@@ -7771,7 +7787,7 @@ function initCheckSectionThemeScroll() {
   const isNav = el => el.closest('[data-theme-nav], [data-transition-wrap], [data-preloader]');
 
   // The nav's fade ([data-nav-fade], a gradient from currentColor to transparent, styled in Webflow) takes the
-  // section's background colour, so the bar sits on its own section; over an image it's a dark tint
+  // section's background colour, so the bar sits on its own section; over an image it's transparent
   const fades = document.querySelectorAll('[data-nav-fade]');
   let currentFade = null;
 
@@ -7783,8 +7799,8 @@ function initCheckSectionThemeScroll() {
     return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.6 ? 'light' : 'dark';
   }
 
-  // Over a photo the fade is dark blue (solid at the top, clearing downwards), so the light nav stays readable
-  const IMAGE = { theme: 'dark', colour: 'var(--brand--uwr-blue-dark)' };
+  // Over a photo (a full-width image, like the heroes) there's no bar: the light nav sits on the image
+  const IMAGE = { theme: 'dark', colour: 'transparent' };
   const MENU_OPEN = { theme: 'dark', colour: 'transparent' }; // the open menu has its own panel (and [data-nav-fade-off])
 
   // A decorative background layer (an svg pattern or image at least half the screen wide, under the point)
@@ -7800,16 +7816,20 @@ function initCheckSectionThemeScroll() {
   function sectionAt(x, y) {
     for (const el of document.elementsFromPoint(x, y)) {
       if (isNav(el)) continue;
-      // [data-nav-fade-off] (the home hero, which has its own image overlay): no fade over it
+      // [data-nav-fade-off] (the home hero and Impact, full-screen photos): no bar over them
       if (el.closest('[data-nav-fade-off]')) return MENU_OPEN;
       const set = el.closest('[data-theme-section]');
       if (set && !isNav(set)) {
         const bg = getComputedStyle(set).backgroundColor;
         return { theme: set.getAttribute('data-theme-section'), colour: themeFromColour(bg) ? bg : 'transparent' };
       }
-      if (el.matches('img, video, picture, canvas')) return IMAGE;
+      // Only what spans the screen counts as the section: a card or image passing the left edge (the members
+      // marquee's white and dark blue cards) is skipped, so the bar keeps its section's colour
+      const wide = el.getBoundingClientRect().width >= window.innerWidth * 0.9;
+      if (el.matches('img, video, picture, canvas')) { if (wide) return IMAGE; continue; }
       const style = getComputedStyle(el);
       if (parseFloat(style.opacity) < 0.5) continue; // see-through overlays (e.g. image tints) don't count
+      if (!wide) continue;
       if (style.backgroundImage && style.backgroundImage !== 'none') return IMAGE;
       const theme = themeFromColour(style.backgroundColor);
       if (theme) return { theme, colour: hasPatternAt(el, x, y) ? 'transparent' : style.backgroundColor };
