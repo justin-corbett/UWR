@@ -15,7 +15,7 @@ if (window.ScrollTrigger) ScrollTrigger.clearScrollMemory("manual");
 // -----------------------------------------
 // Bumped on every change, so the console shows which version of this file a page is running.
 // Two digits (09, 10 … 99), then 100 onwards.
-const BUILD = '372';
+const BUILD = '382';
 
 // -----------------------------------------
 // Form test mode: SET TO false BEFORE GO-LIVE
@@ -86,6 +86,9 @@ const logoDrawTimelines = new Map(); // [data-logo-draw] wrapper -> its draw tim
 const NAV_ICON_DRAW = 1.4; // seconds the nav logo icon takes to draw in (its natural draw is ~1.9s)
 // Plays the nav icon's draw timeline over NAV_ICON_DRAW seconds, linearly: each line carries its own "draw" ease
 const drawNavIcon = (iconTl, duration = NAV_ICON_DRAW) => gsap.fromTo(iconTl.pause(), { progress: 0 }, { progress: 1, duration, ease: 'none', overwrite: true });
+let navHidden = false;              // the nav bar is hidden, or fading out (initNavScrollCollapse)
+let navLeaving = false;             // ...still fading out
+let navSolid = false;               // the nav has its solid bar (from its first fade-out until nearly back at the top)
 let navInTl = null;               // the nav's running play-in (playNavIn)
 let preloadGate = null;           // while the first-visit preloader is up: resolves as it swipes away (initPreloader)
 const PRELOADER_KEY = "uwr-preloaded";
@@ -234,6 +237,7 @@ const PAGE_MODULES = [
   ["[data-rich-insert], [data-rich-slot], .w-richtext", initRichSlots],
   ["[data-resource-slug], [data-list-join], [data-date-format], [data-resource-cta], [data-related-list]", initResourceTemplate],
   [".footer__legal", initLegalLinks],
+  ["iframe", initCookieEmbeds],
   ["[data-social-share]", initSocialShare],
   ["[data-reveal], [data-reveal-rule]", initScrollReveals],
   ["[data-logo-draw]", initLogoDraw],
@@ -419,8 +423,8 @@ initScrollDown();
 initScrollTop();
 initAnchorLinks();
 initBasicNavigationBar(); // nav sits outside the Barba container, so it's set up once
-initCheckSectionThemeScroll(); // nav colour follows the section under it, also set up once
-initNavScrollCollapse();       // scrolling down fades the nav out, scrolling up fades it back in
+initCheckSectionThemeScroll(); // the nav bar's colour (one per page) and text colour, also set up once
+initNavScrollCollapse();       // scrolling down fades the nav out, scrolling up slides it back down
 initCookieConsent();           // cookie banner sits outside the Barba container too, so it's set up once
 initArrowButtons(document); // guarded per button
 initArrowHovers(document);   // guarded per arrow
@@ -444,6 +448,7 @@ playPreloader();              // after the logo setup above: the preloader plays
 initCustomSelects(document);  // guarded per select
 initFormValidation(document); // guarded per form
 initLegalLinks(document);     // the footer is part of each page
+initCookieEmbeds(document); // embeds wait for external media to be allowed
 initTurnstile();               // once: the forms' bot check, before Webflow binds them
 initFormSendingState();       // delegated, runs once
 initHoverFade();              // delegated, runs once
@@ -1247,17 +1252,21 @@ function syncNavVariants(data) {
     const fromKids = from.querySelectorAll('*');
     btn.querySelectorAll('*').forEach((kid, k) => copyVariant(kid, fromKids[k]));
   });
-  setNavPhoneButtons();
+  setNavButtonVariants();
 }
 
 // At mobile landscape and down the nav's button only shows in the open menu, on its dark blue panel, so it
 // is always the default light blue: the page's Button variant (Dark Blue, Olive Light...) is taken off the
-// button and everything in it, kept aside, and put back once the screen is wider again
-function setNavPhoneButtons() {
+// button and everything in it, kept aside, and put back once the screen is wider again. The same goes for a
+// Dark Blue button while the nav is on a dark colour (its bar), where it couldn't be seen.
+function setNavButtonVariants() {
   const phone = window.matchMedia(NAV_PHONE_MQ).matches;
-  document.querySelectorAll('[data-theme-nav] .nav__btn-wrap .btn').forEach(btn => {
+  document.querySelectorAll('[data-theme-nav] .btn').forEach(btn => {
+    const onDark = btn.closest('[data-theme-nav]').getAttribute('data-theme-nav') === 'dark';
+    const plain = (phone && btn.closest('.nav__btn-wrap')) ||
+      (onDark && btn.getAttribute('data-wf--elements-button--variant') === 'dark');
     [btn, ...btn.querySelectorAll('*')].forEach(el => {
-      if (phone) {
+      if (plain) {
         if (el._navVariants !== undefined) return; // already taken off
         el._navVariants = [...el.classList].filter(c => c.startsWith('w-variant-'));
         el.classList.remove(...el._navVariants);
@@ -1270,8 +1279,8 @@ function setNavPhoneButtons() {
 }
 
 function initNavPhoneButtons() {
-  setNavPhoneButtons();
-  window.matchMedia(NAV_PHONE_MQ).addEventListener?.("change", setNavPhoneButtons);
+  setNavButtonVariants();
+  window.matchMedia(NAV_PHONE_MQ).addEventListener?.("change", setNavButtonVariants);
 }
 
 function initBarbaNavUpdate(data) {
@@ -1486,8 +1495,8 @@ function initImageCycle(scope = document) {
     };
     if (held) afterPreload(() => { held = false; start(); });
 
-    const observer = new IntersectionObserver(([entry]) => {
-      visible = entry.isIntersecting;
+    const observer = new IntersectionObserver(entries => {
+      visible = entries[entries.length - 1].isIntersecting; // the last is the current one
       if (visible) start();
       else {
         clearInterval(intervalId);
@@ -1636,8 +1645,8 @@ function initTabCycle(scope = document) {
     setImage(0, null);
     runBar();
 
-    const observer = new IntersectionObserver(([entry]) => {
-      visible = entry.isIntersecting;
+    const observer = new IntersectionObserver(entries => {
+      visible = entries[entries.length - 1].isIntersecting; // the last is the current one
       if (visible && ready) barTween?.play();
       else barTween?.pause();
     }, { threshold: 0 });
@@ -2084,7 +2093,7 @@ function initMarqueeSliders(scope = document) {
     const state = { offset: 0, v: 0, step: 0, setWidth: 0, dragging: false, visible: true, min: 0, target: null };
     const glides = new Set(); // running prev/next glides (go)
     const pointer = { inside: false, x: 0, y: 0, lockX: 0, lockY: 0, locked: false };
-    let items = [], setters = [], wrapFrom = 0, wrapTo = 0;
+    let items = [], setters = [], wrapFrom = 0, wrapTo = 0, builtWidth = 0;
 
     // Each item sits at its own place in the row plus the shared offset, wrapped into [wrapFrom, wrapTo):
     // a range that starts one card off the left edge and ends at least one card off the right edge
@@ -2106,6 +2115,10 @@ function initMarqueeSliders(scope = document) {
       }
     };
 
+    // Logos drift in from off screen, where lazy loading would leave a gap until each one arrives. Only the
+    // drift-only logo row: the members row on the homepage has 2.4MB of images, so those stay lazy
+    if (loop && !draggable) originals.forEach(item => item.querySelectorAll('img[loading="lazy"]').forEach(img => { img.loading = "eager"; }));
+
     const makeClone = (item) => {
       const clone = item.cloneNode(true);
       clone.setAttribute("data-marquee-clone", "");
@@ -2125,7 +2138,8 @@ function initMarqueeSliders(scope = document) {
       // (Not offsetLeft either: it rounds to whole px, and the rounding adds up across the row.)
       const itemCS = getComputedStyle(first);
       const gap = parseFloat(getComputedStyle(list).columnGap) || 0;
-      state.step = parseFloat(itemCS.width) + (parseFloat(itemCS.marginLeft) || 0) + (parseFloat(itemCS.marginRight) || 0) + gap;
+      builtWidth = parseFloat(itemCS.width);
+      state.step = builtWidth + (parseFloat(itemCS.marginLeft) || 0) + (parseFloat(itemCS.marginRight) || 0) + gap;
       state.setWidth = state.step * originals.length;
       if (!state.setWidth) return;
       if (oldStep && oldStep !== state.step) { // keep the position through a resize (and mid-drag)
@@ -2361,18 +2375,18 @@ function initMarqueeSliders(scope = document) {
     };
     const onDragStart = (e) => e.preventDefault(); // stop the browser dragging the logo images
 
-    const observer = new IntersectionObserver(([entry]) => { state.visible = entry.isIntersecting; });
+    // The last entry is the current one: a busy phone can deliver "left" and "came back" together, and reading
+    // the first left the row paused for good while on screen
+    const observer = new IntersectionObserver(entries => { state.visible = entries[entries.length - 1].isIntersecting; });
     const onResize = debounceOnWidthChange(build, 200);
     // Re-measure whenever a card's own size changes too (a scrollbar appearing, fonts or the fluid scale
     // settling after load): the window width stays the same then, so onResize never fires, and a stale step
     // leaves every card slightly off, which adds up to an overlap at the wrap seam
-    let lastSize = 0, sizeTimer;
+    // Compared with the width build() used, so a row set up before it had its real size is put right too
+    let sizeTimer;
     const sizeObserver = new ResizeObserver(([entry]) => {
-      const size = entry.contentRect.width;
-      if (Math.abs(size - lastSize) < 0.5) return;
-      const first = !lastSize;
-      lastSize = size;
-      if (first) return; // the initial report; build() has just measured
+      if (!entry.contentRect.width) return; // not shown
+      if (Math.abs(parseFloat(getComputedStyle(originals[0]).width) - builtWidth) < 0.5) return;
       clearTimeout(sizeTimer);
       sizeTimer = setTimeout(build, 100);
     });
@@ -3694,7 +3708,7 @@ function setupTurnstile(scope) {
       clearTimeout(timer);
       if (near) timer = setTimeout(() => { if (!form.contains(document.activeElement)) render(); }, TURNSTILE_REST);
     };
-    const observer = new IntersectionObserver(([entry]) => { near = entry.isIntersecting; settle(); }, { rootMargin: "200px" });
+    const observer = new IntersectionObserver(entries => { near = entries[entries.length - 1].isIntersecting; settle(); }, { rootMargin: "200px" });
     const USED = ["input", "change"];
     const stop = () => {
       clearTimeout(timer);
@@ -5543,10 +5557,12 @@ function openModal(target, swapFrom = null) {
 // COOKIE CONSENT
 // -----------------------------------------
 // The banner ([data-cookie-banner], in Global / Modals) shows until the visitor picks Accept all, Reject all
-// or Save. The choice is kept for COOKIE_CONSENT_DAYS, then asked again. Google Consent Mode does the rest:
-// the head code sets analytics_storage to denied (or to the saved choice) before the Google tag loads, and
-// this updates it, so GA only sets cookies once Statistics is allowed. Without consent the tag still sends
-// cookieless pings, which GA uses to model the missing visits.
+// or Save. The choice is kept for COOKIE_CONSENT_DAYS, then asked again. The head code does the rest: it
+// watches for the consent update sent here and only then loads the Google tag, so nothing goes to Google
+// before Statistics is allowed. Turning it off again stops GA and clears its cookies.
+// External media works the same way for embeds (videos, posts, maps: any iframe from another site). Until it's
+// allowed the head code has the browser refuse them (uwrMedia.block, a frame-src rule), so nothing needs tagging
+// in Webflow, and initCookieEmbeds shows a placeholder in their place (.cookie__media, in Global / Modals).
 // Any element with data-cookie-action="open" (e.g. a "Cookie settings" footer link) reopens the banner with
 // the choices showing. Keep the key and version in step with the head code.
 // The key, version and expiry are with the settings at the top (COOKIE_CONSENT_*).
@@ -5578,6 +5594,32 @@ function applyCookieConsent(statistics) {
   if (!statistics) clearAnalyticsCookies();
 }
 
+// Embeds in a page: placeholders while external media is off. Once allowed, a page that has one is reloaded if
+// the browser is still refusing them (that rule can't be lifted without a reload)
+function initCookieEmbeds(scope = document) {
+  const media = window.uwrMedia;
+  if (!media) return;
+  const allowed = !!readCookieConsent()?.media;
+  const frames = [...scope.querySelectorAll("iframe")].filter(f => !f.closest("[data-cookie-embed-ignore]") && media.external(f.src));
+  const held = [...scope.querySelectorAll("[data-cookie-embed]")];
+  if (allowed) {
+    if (media.blocked) { if (frames.length || held.length) location.reload(); return; }
+    held.forEach(el => el.cookieFrame && el.replaceWith(el.cookieFrame));
+    return;
+  }
+  const template = document.querySelector("[data-cookie-media-template]");
+  frames.forEach(frame => {
+    const el = template ? template.cloneNode(true) : document.createElement("div");
+    el.removeAttribute("data-cookie-media-template");
+    el.setAttribute("data-cookie-embed", "");
+    el.cookieFrame = frame;
+    // A video sits in a box that keeps its shape (position: relative): fill it. Otherwise keep to 16:9
+    const boxed = getComputedStyle(frame.parentElement).position !== "static";
+    Object.assign(el.style, boxed ? { position: "absolute", inset: "0" } : { height: "auto", aspectRatio: "16 / 9" });
+    frame.replaceWith(el);
+  });
+}
+
 function initCookieConsent() {
   const banner = document.querySelector("[data-cookie-banner]");
   if (!banner || banner.dataset.cookieReady) return;
@@ -5588,8 +5630,10 @@ function initCookieConsent() {
   const customiseBtn = action("customise");
   const saveBtn = action("save");
   const statsSwitch = banner.querySelector('[data-cookie-switch="statistics"]');
+  const mediaSwitch = banner.querySelector('[data-cookie-switch="media"]');
   let opener = null;
 
+  const isOn = el => el?.getAttribute("aria-checked") === "true";
   const setSwitch = (el, on) => {
     if (!el) return;
     el.setAttribute("aria-checked", on ? "true" : "false");
@@ -5612,6 +5656,7 @@ function initCookieConsent() {
   const open = (withPrefs = false) => {
     const saved = readCookieConsent();
     setSwitch(statsSwitch, !!saved?.statistics);
+    setSwitch(mediaSwitch, !!saved?.media);
     if (withPrefs) showPrefs();
     if (banner.classList.contains("is__open")) return;
     banner.classList.add("is__open");
@@ -5638,23 +5683,23 @@ function initCookieConsent() {
     opener = null;
   };
 
-  const choose = statistics => {
+  const choose = (statistics, media) => {
     try {
-      localStorage.setItem(COOKIE_CONSENT_KEY, JSON.stringify({ v: COOKIE_CONSENT_VERSION, statistics, at: Date.now() }));
+      localStorage.setItem(COOKIE_CONSENT_KEY, JSON.stringify({ v: COOKIE_CONSENT_VERSION, statistics, media, at: Date.now() }));
     } catch (e) {}
     applyCookieConsent(statistics);
+    if (!media) window.uwrMedia?.block();
+    initCookieEmbeds();
     close();
   };
 
   const run = name => {
     if (name === "customise") {
-      // No choice saved yet: Statistics starts on, so Save keeps it unless it's switched off
-      if (!readCookieConsent()) setSwitch(statsSwitch, true);
-      showPrefs();
+      showPrefs(); // the switches stay off until the visitor turns them on
     }
-    else if (name === "accept") choose(true);
-    else if (name === "reject") choose(false);
-    else if (name === "save") choose(statsSwitch?.getAttribute("aria-checked") === "true");
+    else if (name === "accept") choose(true, true);
+    else if (name === "reject") choose(false, false);
+    else if (name === "save") choose(isOn(statsSwitch), isOn(mediaSwitch));
   };
 
   // The buttons are links (href="#"): captured here so neither the browser nor Barba follows them
@@ -7733,10 +7778,11 @@ function destroyScrollAways(scope) {
 
 
 // Check Section Theme on Scroll (Osmo), adapted for Barba
-// The nav is always fixed, and [data-theme-nav] (on the nav) takes the theme of the section under the middle
-// of the nav bar: "light" on beige / light blue sections (dark text), "dark" on dark sections and images.
-// A section with [data-theme-section="light|dark"] sets it directly. Anything else is read from the page:
-// the first background colour under that point decides it by brightness; an image or video counts as dark.
+// At the top of a page the nav has no bar: it sits on the page, and [data-theme-nav] takes the theme of what's
+// behind it: "light" on beige / light blue (dark text), "dark" on dark colours and images. A section with
+// [data-theme-section="light|dark"] sets it directly.
+// Once scrolled, the nav has a solid bar in one colour for the whole page: the brand's dark colour that goes
+// with the top of that page (pageBar), with the light nav on it (the dark nav on stone).
 // The nav also gets the is__on-light combo (and its buttons is__dark) when the theme is light, so the colours
 // are styled in Webflow.
 // The open mobile menu sits on its dark blue panel, so it always uses the dark theme.
@@ -7781,13 +7827,13 @@ function initCheckSectionThemeScroll() {
       const phone = window.matchMedia(NAV_PHONE_MQ).matches;
       el.querySelectorAll('.btn').forEach(btn => btn.classList.toggle('is__dark', value === 'light' && !(phone && btn.closest('.nav__btn-wrap'))));
     });
+    setNavButtonVariants();
   }
 
   // The nav, the transition panels and the first-visit preloader sit over the page: look past them
   const isNav = el => el.closest('[data-theme-nav], [data-transition-wrap], [data-preloader]');
 
-  // The nav's fade ([data-nav-fade], a gradient from currentColor to transparent, styled in Webflow) takes the
-  // section's background colour, so the bar sits on its own section; over an image it's transparent
+  // The nav's bar ([data-nav-fade], painted with currentColor, styled in Webflow)
   const fades = document.querySelectorAll('[data-nav-fade]');
   let currentFade = null;
 
@@ -7799,47 +7845,69 @@ function initCheckSectionThemeScroll() {
     return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.6 ? 'light' : 'dark';
   }
 
-  // Over a photo (a full-width image, like the heroes) there's no bar: the light nav sits on the image
-  const IMAGE = { theme: 'dark', colour: 'transparent' };
-  const MENU_OPEN = { theme: 'dark', colour: 'transparent' }; // the open menu has its own panel (and [data-nav-fade-off])
+  const DARK_CLEAR = { theme: 'dark', colour: 'transparent' }; // over a photo, or the open menu (it has its own panel)
 
-  // A decorative background layer (an svg pattern or image at least half the screen wide, under the point)
-  // inside a solid section. These are usually pointer-events: none, so elementsFromPoint never returns them;
-  // a solid fade over them would hide the pattern behind the bar.
-  function hasPatternAt(el, x, y) {
-    return [...el.querySelectorAll('svg, img, video, picture, canvas')].some((media) => {
-      const r = media.getBoundingClientRect();
-      return r.width >= window.innerWidth / 2 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
-    });
+  // The bar's colour for the page, from the first solid colour across the top of it (the hero's): olive for the
+  // olive heroes (Resources, Contact), stone with dark text for the beige ones (resource articles, legal, 404),
+  // navy for the rest. The colours are the brand variables in Webflow.
+  // The home hero is all photo ([data-nav-fade-off]), so it takes the body's navy.
+  const pageBars = new WeakMap(); // Barba container -> { theme, colour }
+  function pageBar() {
+    const container = [...document.querySelectorAll('[data-barba="container"]')].pop() || document.body;
+    if (pageBars.has(container)) return pageBars.get(container);
+    let base = null;
+    for (const el of container.querySelectorAll('*')) {
+      if (el.matches('[data-nav-fade-off]')) break;
+      if (isNav(el) || el.getBoundingClientRect().width < window.innerWidth * 0.9) continue;
+      const style = getComputedStyle(el);
+      if (parseFloat(style.opacity) < 0.5 || !themeFromColour(style.backgroundColor)) continue;
+      base = style.backgroundColor;
+      break;
+    }
+    base = base || getComputedStyle(document.body).backgroundColor;
+    const [r, , b] = (base.match(/[\d.]+/g) || [0, 0, 0]).map(Number);
+    const olive = b < r / 2; // the olives have hardly any blue
+    const beige = !olive && r > b && themeFromColour(base) === 'light'; // light and warm, unlike the sky blue
+    const name = olive ? '--brand--uwr-olive' : beige ? '--brand--uwr-stone' : '--brand--uwr-blue-dark';
+    const colour = getComputedStyle(document.documentElement).getPropertyValue(name).trim() || '#0d263c';
+    const result = { theme: beige ? 'light' : 'dark', colour };
+    pageBars.set(container, result);
+    return result;
   }
 
-  function sectionAt(x, y) {
+  // Whether the bar shows: never on the way down from the top. initNavScrollCollapse turns it on once the nav has
+  // faded out or is scrolled back in, and it stays on until the page is nearly back at the top (NAV_CLEAR nav
+  // heights from it). A page that loads already scrolled starts with it.
+  const NAV_CLEAR = 2;
+  navSolid = window.scrollY > (navBar ? navBar.offsetHeight : 0);
+  function isSolid() {
+    if (window.scrollY <= (navBar ? navBar.offsetHeight : 0) * NAV_CLEAR) navSolid = false;
+    else if (navHidden && !navLeaving) navSolid = true; // hidden near the top, then scrolled further down
+    return navSolid;
+  }
+
+  // The theme of what's behind the nav at the top of the page
+  function themeAt(x, y) {
     for (const el of document.elementsFromPoint(x, y)) {
       if (isNav(el)) continue;
-      // [data-nav-fade-off] (the home hero and Impact, full-screen photos): no bar over them
-      if (el.closest('[data-nav-fade-off]')) return MENU_OPEN;
+      if (el.closest('[data-nav-fade-off]')) return 'dark';
       const set = el.closest('[data-theme-section]');
-      if (set && !isNav(set)) {
-        const bg = getComputedStyle(set).backgroundColor;
-        return { theme: set.getAttribute('data-theme-section'), colour: themeFromColour(bg) ? bg : 'transparent' };
-      }
-      // Only what spans the screen counts as the section: a card or image passing the left edge (the members
-      // marquee's white and dark blue cards) is skipped, so the bar keeps its section's colour
-      const wide = el.getBoundingClientRect().width >= window.innerWidth * 0.9;
-      if (el.matches('img, video, picture, canvas')) { if (wide) return IMAGE; continue; }
+      if (set && !isNav(set)) return set.getAttribute('data-theme-section');
+      // Only what spans the screen counts: a card or image passing the left edge is skipped
+      if (el.getBoundingClientRect().width < window.innerWidth * 0.9) continue;
+      if (el.matches('img, video, picture, canvas')) return 'dark';
       const style = getComputedStyle(el);
       if (parseFloat(style.opacity) < 0.5) continue; // see-through overlays (e.g. image tints) don't count
-      if (!wide) continue;
-      if (style.backgroundImage && style.backgroundImage !== 'none') return IMAGE;
+      if (style.backgroundImage && style.backgroundImage !== 'none') return 'dark';
       const theme = themeFromColour(style.backgroundColor);
-      if (theme) return { theme, colour: hasPatternAt(el, x, y) ? 'transparent' : style.backgroundColor };
+      if (theme) return theme;
     }
-    return IMAGE;
+    return 'dark';
   }
 
   // Status bar – Safari doesn't draw the page under the phone's status bar; it fills that strip with a colour
   // (iOS 26: the page's background; earlier, and Chrome on Android: <meta name="theme-color">). Both follow the
-  // solid colour at the very top of the screen, so the strip matches the section behind it. Over an image,
+  // solid colour at the very top of the screen: the nav's bar while it shows, or the section. Over an image,
   // or with the mobile menu open, they fall back to the body's colour.
   let themeMeta = document.querySelector('meta[name="theme-color"]');
   if (!themeMeta) {
@@ -7861,8 +7929,8 @@ function initCheckSectionThemeScroll() {
     return null;
   }
 
-  function updateStatusBar(menuOpen) {
-    const colour = (!menuOpen && colourAt(4, 1)) || getComputedStyle(document.body).backgroundColor;
+  function updateStatusBar(menuOpen, bar) {
+    const colour = (!menuOpen && (bar || colourAt(4, 1))) || getComputedStyle(document.body).backgroundColor;
     if (colour === currentBar) return;
     currentBar = colour;
     themeMeta.setAttribute('content', colour);
@@ -7875,7 +7943,9 @@ function initCheckSectionThemeScroll() {
       [...themeNavElements].some(el => el.getAttribute('data-nav-status') === 'active');
     const offset = navBar ? navBar.offsetHeight / 2 : 0;
     // A few pixels in from the left edge: the section's own background, not the content in its middle
-    const { theme, colour } = menuOpen ? MENU_OPEN : sectionAt(4, offset);
+    const barShows = isSolid();
+    const { theme, colour } = menuOpen ? DARK_CLEAR
+      : barShows ? pageBar() : { theme: themeAt(4, offset), colour: 'transparent' };
     if (theme !== currentTheme) {
       updateElements(themeNavElements, 'data-theme-nav', theme);
       currentTheme = theme;
@@ -7884,7 +7954,7 @@ function initCheckSectionThemeScroll() {
       fades.forEach(fade => { fade.style.color = colour; });
       currentFade = colour;
     }
-    updateStatusBar(menuOpen);
+    updateStatusBar(menuOpen, barShows && !navHidden && colour);
   }
 
   const request = () => {
@@ -7956,20 +8026,18 @@ function resetNavIn(nav) {
 // The icon draws, the wordmark rises line by line, the links fade in one after another, the button last.
 // On first load the button ends with the hero's heading and arrow (the arrow finishes 2.3s after load:
 // initHeroIntro draws it in from 1.1s).
-// quick: the scroll-back replay at tablet and down, where the logo, wordmark and buttons come in almost together
-function playNavIn(nav, delay = 0, quick = false) {
+function playNavIn(nav, delay = 0) {
   const { iconTl, textControls, links, btns } = navLogoParts(nav);
-  const ICON_DRAW = quick ? NAV_ICON_DRAW * 0.5 : NAV_ICON_DRAW;
-  const TEXT_AT = quick ? 0.1 : NAV_ICON_DRAW * 0.65; // the text starts as the icon's last lines finish
-  const LINKS_AT = quick ? 0.05 : TEXT_AT - 0.3; // links, then the button, set off a little before the text
-  const LINK_STAGGER = quick ? 0.04 : 0.1;
-  const FADE = quick ? 0.35 : 0.6;
+  const TEXT_AT = NAV_ICON_DRAW * 0.65; // the text starts as the icon's last lines finish
+  const LINKS_AT = TEXT_AT - 0.3; // links, then the button, set off a little before the text
+  const LINK_STAGGER = 0.1;
+  const FADE = 0.6;
   navInTl?.kill();
   navInTl = gsap.timeline({ delay })
-    .call(() => iconTl && drawNavIcon(iconTl, ICON_DRAW), null, 0)
+    .call(() => iconTl && drawNavIcon(iconTl, NAV_ICON_DRAW), null, 0)
     .call(() => textControls?.show(), null, TEXT_AT)
     .to(links, { opacity: (i, el) => styledOpacity(el), duration: FADE, stagger: LINK_STAGGER, ease: 'power1.inOut' }, LINKS_AT)
-    .to(btns, { opacity: (i, el) => styledOpacity(el), duration: FADE, ease: 'power1.inOut' }, LINKS_AT + links.length * LINK_STAGGER + (quick ? 0 : 0.1))
+    .to(btns, { opacity: (i, el) => styledOpacity(el), duration: FADE, ease: 'power1.inOut' }, LINKS_AT + links.length * LINK_STAGGER + 0.1)
     .set([...links, ...btns], { clearProps: 'opacity' });
   return navInTl;
 }
@@ -7986,54 +8054,55 @@ function finishNavIn(nav) {
 
 
 // Nav Scroll Collapse
-// Scrolling down (past the nav's own height) the whole nav bar fades out. Once it's out of sight its parts
-// are reset (resetNavIn); scrolling up (120px or more in one go) shows the bar again and plays them in like the first load
-// (playNavIn): the icon draws, the wordmark rises, the links fade in one by one, then the button.
-// Turning back while it's still mostly showing just fades it back in. While it's hidden it can't be clicked;
-// tabbing into it or opening the menu brings it back at once, and getting back to the top of the page
-// plays it in.
+// Scrolling down (past the nav's own height) the whole nav bar fades out, then waits above the screen; scrolling
+// up slides it down as it was, with nothing inside it replayed (turning back mid-fade just fades it back in). While it's hidden it can't be clicked; tabbing into it
+// or opening the menu brings it back at once, and it's always there at the top of the page.
 function initNavScrollCollapse() {
   const nav = document.querySelector('[data-nav-status]');
   const bar = nav?.querySelector('.nav__bar');
   if (!bar) return;
-  let collapsed = false;
-  let reset = false; // its parts were reset while it was hidden, so it plays in when it comes back
 
   setNavCollapsed = (value, instant = false) => {
-    if (value === collapsed) {
-      if (!value && instant) finishNavIn(nav);
-      return;
-    }
-    collapsed = value;
+    if (!value && instant) finishNavIn(nav); // in case the first-load intro is still playing
+    if (value === navHidden) return;
+    const midFade = navLeaving;
+    navHidden = value;
+    navLeaving = value;
+    const still = instant || reducedMotion;
     if (value) {
       gsap.to(bar, {
-        opacity: 0, duration: reducedMotion ? 0 : 0.4, ease: 'power1.inOut', overwrite: true, pointerEvents: 'none',
-        onComplete: () => { if (!reducedMotion) { resetNavIn(nav); reset = true; } }
+        opacity: 0, duration: still ? 0 : 0.4, ease: 'power1.inOut', overwrite: true, pointerEvents: 'none',
+        onComplete: () => {
+          navLeaving = false;
+          navSolid = true;
+          gsap.set(bar, { yPercent: -100, y: '-2em', opacity: 1 }); // the bar's colour reaches 1.5em below it
+          checkSectionTheme();
+        }
       });
-      return;
+    } else {
+      if (window.scrollY > bar.offsetHeight) navSolid = true; // turned back mid-fade
+      gsap.to(bar, {
+        yPercent: 0, y: 0, opacity: 1, duration: still ? 0 : midFade ? 0.3 : 0.6, ease: midFade ? 'power1.inOut' : 'power2.out',
+        overwrite: true, pointerEvents: '',
+        onComplete: () => gsap.set(bar, { clearProps: 'transform,opacity' })
+      });
     }
-    // Turned back partway through the fade-out: if it was already mostly gone, reset now and play in anyway,
-    // so coming back always plays in order. Only a nav that was still mostly showing just fades back.
-    const mostlyGone = gsap.getProperty(bar, 'opacity') < 0.6;
-    gsap.to(bar, { opacity: 1, duration: reducedMotion ? 0 : 0.3, ease: 'power1.inOut', overwrite: true, pointerEvents: '' });
-    if (instant || reducedMotion) { if (reset) finishNavIn(nav); }
-    else if (reset || mostlyGone) { if (!reset) resetNavIn(nav); playNavIn(nav, 0, window.matchMedia(NAV_MOBILE_MQ).matches); }
-    reset = false;
+    checkSectionTheme();
   };
   nav.addEventListener('focusin', () => setNavCollapsed(false, true)); // tabbing into the nav shows it at once
 
-  // Scrolling up only brings it back after REVEAL_AFTER px of upward travel in one go, so a small nudge
-  // up (or a trackpad settling) doesn't play it in. Any scroll down starts the count again.
-  const REVEAL_AFTER = 120;
+  // Scrolling up brings it back after REVEAL_AFTER px of upward travel in one go, so a trackpad settling
+  // doesn't. Any scroll down starts the count again.
+  const REVEAL_AFTER = 30;
   let lastY = window.scrollY;
   let upTravel = 0;
   window.addEventListener('scroll', () => {
     const y = window.scrollY;
     const delta = y - lastY;
+    if (nav.getAttribute('data-nav-status') === 'active') { lastY = y; return setNavCollapsed(false, true); }
+    if (y <= bar.offsetHeight) { lastY = y; upTravel = 0; return setNavCollapsed(false); } // always shown at the top
+    if (Math.abs(delta) < 2) return; // ignore jitter; a slow scroll still adds up, as lastY stays put
     lastY = y;
-    if (nav.getAttribute('data-nav-status') === 'active') return setNavCollapsed(false, true);
-    if (y <= bar.offsetHeight) { upTravel = 0; return setNavCollapsed(false); } // always shown at the top
-    if (Math.abs(delta) < 2) return; // ignore jitter
     if (delta > 0) { upTravel = 0; return setNavCollapsed(true); }
     upTravel -= delta;
     if (upTravel >= REVEAL_AFTER) setNavCollapsed(false);
